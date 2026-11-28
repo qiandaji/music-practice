@@ -57,12 +57,12 @@ DELETE /api/admin/invite-codes/:id -> 200 {ok:true}（物理删除）
 DELETE /api/admin/users/:userId -> 200 {ok:true}（物理删除该用户及其全部练习记录）；404 USER_NOT_FOUND
 DELETE /api/admin/users/:userId/exercises -> 200 {ok:true, deleted:N}（清除该用户统计，保留账号）；404 USER_NOT_FOUND
 DELETE /api/admin/stats -> 200 {ok:true, deleted:N}（清空全部用户统计）
-GET /api/admin/stats -> 200 {users:[{id,username,createdAt,totalDurationMs,totalNotes,correctNotes,accuracy,byMode:{staff:{totalNotes,correctNotes,accuracy,durationMs}|null,chord:{...}|null,scale:{...}|null}}]}
+GET /api/admin/stats -> 200 {users:[{id,username,createdAt,totalDurationMs,totalNotes,correctNotes,accuracy,byMode:{staff:{totalNotes,correctNotes,accuracy,durationMs}|null,chord:{...}|null,scale:{...}|null,interval:{...}|null}}]}
   仅统计已完成练习；accuracy = correctNotes/totalNotes（0~1，无数据为 null）；byMode 中无该模式数据为 null。
 GET /api/admin/stats/:userId -> 200 {user:{id,username},exercises:[{id,mode,settings,totalNotes,correctNotes,durationMs,createdAt}]}（最近 200 条，倒序）
 
 ### 练习（requireUser）
-POST /api/exercises {mode:'staff'|'chord'|'scale', settings}
+POST /api/exercises {mode:'staff'|'chord'|'scale'|'interval', settings}
   201 {token, questions:[{id:0..n, prompt:{...}, answer:{...}}]}
   token = base64url(JSON{questions, exp:now+2h}).HMAC-SHA256(secret,payload)，服务端无状态校验，不落 pending 行。
   settings：
@@ -70,6 +70,7 @@ POST /api/exercises {mode:'staff'|'chord'|'scale', settings}
     chord: {count: 5..20 默认10, qualities: [suffix 子集] 默认全部 9 种}
       suffix 集合：''(大三) 'm'(小三) '°'(减三) '+'(增三) '7'(属七) '△7'(大七) 'm7'(小七) 'ø7'(半减七) '°7'(减七)
     scale: {count: 5..20 默认10, categories: [子集] 默认全部 7 类}
+    interval: {count: 5..20 默认10, difficulty: 'basic'|'entry'|'advanced' 默认 'basic'}
       categories: 'major' 自然大调 | 'naturalMinor' 自然小调 | 'harmonicMinor' 和声小调 | 'melodicMinor' 旋律小调 | 'modes' 中古调式 | 'wusheng' 五声调式 | 'qisheng' 七声调式
     非法/空数组 -> 400 BAD_SETTINGS。
   questions 形状见 §7。
@@ -156,8 +157,19 @@ GET /api/health -> 200 {ok:true}（无需登录）
 - 判定 judgeScale：提交 notes 长度须 = N；逐位比较音级号（0–11，等音等价 Db==C#），不判八度；correctNotes=逐位匹配数；总音符数 totalNotes=N。前端本地判定一致。
 - 答案拼写：按调号正确拼写升降号——七音阶（自然/和声/旋律小调、中古调式、七声调式）逐级用 A–G 连续字母；五声调式按宫音推导（宫商角徵羽对应宫调式自然大调音级 0/1/2/4/5）。例：Ab 自然大调=Ab·Bb·C·Db·Eb·F·G（不出现 # 号）；A 自然大调=A·B·C#·D·E·F#·G#（不出现 b 号）。
 
+### interval（音程练习，与功能和弦练习同交互）
+- 音程集合（24 个，每个含 degree 度数 / semitones 半音数 / name 中文名）：
+  单音程（纯八度以内，12 个）：小二度(d2,1)、大二度(d2,2)、小三度(d3,3)、大三度(d3,4)、纯四度(d4,5)、三全音(d4,6)、纯五度(d5,7)、小六度(d6,8)、大六度(d6,9)、小七度(d7,10)、大七度(d7,11)、纯八度(d8,12)。
+  复音程（九度～十五度，12 个）：小九度(d9,13)、大九度(d9,14)、小十度(d10,15)、大十度(d10,16)、纯十一度(d11,17)、增十一度(d11,18)、纯十二度(d12,19)、小十三度(d13,20)、大十三度(d13,21)、小十四度(d14,22)、大十四度(d14,23)、纯十五度(d15,24)。
+- 难度：basic（基础）= 小二/大二/小三/大三/纯四/纯五/纯八度（7 个）；entry（入门）= 全部 12 个单音程（basic + 三全音/小六/大六/小七/大七）；advanced（进阶）= 全部 24 个（单音程 + 复音程）。
+- 根音 12 音级等概率，拼写沿用 CHORD_ROOTS（C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B）；方向上行/下行等概率。
+- prompt {type:'interval', rootName:'C', rootPc:0, intervalName:'大三度', semitones:4, degree:3, direction:'up'|'down'}；前端显示「C 上方大三度」或「E 下方大三度」。
+- answer {pitchClasses:[{step,alter},{step,alter}]}：上行=[根音, 上方音]，下行=[下方音, 根音]（按音高升序）。
+- 拼写：目标音按度数推导字母 letter = rootLetter ± (degree-1)（mod 7），alter = 目标音级号 − LETTER_PC[letter]（可为 ±2，重升/重降如实保留，不折叠成等音自然名）。例：C 上方小二度=Db；E 下方大三度=C；C 上方三全音=F#；Ab 上方纯五度=Eb。
+- 判定 judgeInterval：提交 notes 恰好 2 个；两音映射为音级号（0–11，等音合并 Db==C#）后，多重集与 answer 多重集完全相等（顺序无关、八度无关；纯八度/纯十五度要求两个同音级）。前端本地判定一致。
+
 ## 8. 前端要求（frontend 子代理范围）
-- 视图：注册（用户名+密码+邀请码）、登录、首页（3 张模式卡：五线谱/功能谱/音阶）、五线谱练习、功能谱练习、音阶练习、管理员（密码登录；邀请码管理：列表/生成/删除；用户统计：总表+单用户明细+行内「清除统计」「删除用户」+表头「清空全部统计」，全部带确认弹窗）。
+- 视图：注册（用户名+密码+邀请码）、登录、首页（4 张模式卡：五线谱/功能谱/音阶/音程）、五线谱练习、功能谱练习、音阶练习、音程练习、管理员（密码登录；邀请码管理：列表/生成/删除；用户统计：总表+单用户明细+行内「清除统计」「删除用户」+表头「清空全部统计」，全部带确认弹窗）。
 - PianoKeyboard.vue：屏幕钢琴键固定 C4–C6 两个八度（白键+黑键，宽度自适应容器，移动端无需横向滚动）；按键有 Web Audio 合成音（短包络振荡器，无外部音频资源）；选中/正确/错误视觉状态；白键不显示音名文字（黑键本无文字），保留 title 悬停提示。
 - StaffDisplay.vue：用 vexflow 渲染；单音题显示对应单谱表（treble/bass），当前待弹音高亮；多音和弦题若音跨两侧（既有 midi>=60 又有 midi<60）渲染大谱表（treble+bass 两行 Stave，Brace 连接，midi>=60 进 treble、<60 进 bass，各音含临时升降记号），全部同侧则单谱表。
 - 练习流程：设置→开始→逐题作答（即时反馈，错题显示正确答案）→提交 complete→显示本次汇总（正确数/总数/准确率/用时）。提交答案后立即播放该题音频（Web Audio 合成音）。自动切题规则：五线谱提交正确→播放后约 1.2s 自动切下一题（最后一题自动完成）；音阶全对→音阶播放完成后自动切下一题；任何模式答错一律不自动切题，保留「下一题」手动按钮；功能谱始终手动「下一题」（不自动切题）。
@@ -168,8 +180,9 @@ GET /api/health -> 200 {ok:true}（无需登录）
 - 五线谱练习 setup：难度单选（基础/入门/进阶）只显示三个难度名称，不显示具体说明文字。
 - 功能谱练习 setup：题目数量 + 和弦品质复选（9 种中文名 checkbox，默认全选、至少选 1，开始练习时把所选 suffix 传入 settings.qualities）。
 - 音阶练习（新增 ScalePracticeView）：setup=题目数量 + 类别复选（自然大调/自然小调/和声小调/旋律小调/中古调式/五声调式/七声调式，默认全选、至少选 1）→开始；practicing=显示题名 + 提示「按顺序弹上行再下行，弹够音数自动判定」+ 已弹音名序列 chips（含撤销上一音/清空按钮）+ PianoKeyboard（发声、顺序追加，不取消已选）；弹到与答案等长自动提交判定；判定后 chips 逐位绿/红 + 反馈「正确！」或「错误，正确答案是 …」；全对时 playNote 播放该音阶（自根音起依次 0.18s 间隔），播放完成后自动切下一题；有错时不自动切题（保留「下一题」手动按钮）。本地判定与后端 judgeScale 一致（逐位按音级号 0–11 比对，等音等价）。
+- 音程练习（新增 IntervalPracticeView）：setup=题目数量 + 难度单选（基础/入门/进阶，只显示三个名称）→开始；practicing=显示题名「C 上方大三度」（direction='up' 显示「上方」、'down' 显示「下方」）+ PianoKeyboard（发声、多选切换/取消，交互同功能谱）+ 提交按钮；提交后逐键标正确/错误 + 反馈「正确！」或「错误，正确答案是 Db · F」；提交后 playChord 播放两音（dur 0.9，钢琴音色）；与功能谱一致：始终手动「下一题」，不自动切题。本地判定=两音音级号多重集与 answer.pitchClasses 完全相等（等音合并）。
 - 和弦题键盘为多选（点击切换选中/取消，选中态可见），提交后逐键标正确/错误并在反馈中列出正确答案音名；单音题保持单选。提交后播放：单音 playNote(题面实际音高)，和弦 playChord(题面和弦各音实际音高)；全对时约 1.2s 自动切下一题，答错不自动切题（保留「下一题」按钮）。
-- AdminView 用户统计表增加「音阶」列（byMode.scale，模式名映射 scale→'音阶'）。
+- AdminView 用户统计表增加「音阶」列（byMode.scale，模式名映射 scale→'音阶'）与「音程」列（byMode.interval，模式名映射 interval→'音程'）。
 - 构建产物 frontend/dist；npm run build 必须零错误。
 
 ## 9. 本地验证命令（无 Docker 环境，用 Node 24）

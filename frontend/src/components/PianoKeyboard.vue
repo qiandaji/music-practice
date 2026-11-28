@@ -1,14 +1,14 @@
 <template>
   <div class="pk-root">
-    <div ref="wrapRef" class="keyboard-wrap">
-      <div class="piano" :style="{ width: pianoWidth + 'px', height: '150px' }">
+    <div class="keyboard-wrap">
+      <div class="piano" :style="{ width: pianoWidth + 'px', height: '172px' }">
         <button
           v-for="k in whiteKeys"
           :key="'w' + k.midi"
           type="button"
           class="pk-key pk-white"
           :class="stateClass(k.midi)"
-          :style="{ left: k.left + 'px', width: whiteW + 'px' }"
+          :style="{ left: k.left + 'px', width: WHITE_W + 'px' }"
           :title="k.name"
           @pointerdown.prevent="onPointer(k.midi)"
         ></button>
@@ -18,7 +18,7 @@
           type="button"
           class="pk-key pk-black"
           :class="stateClass(k.midi)"
-          :style="{ left: k.left + 'px', width: blackW + 'px' }"
+          :style="{ left: k.left + 'px', width: BLACK_W + 'px' }"
           :title="k.name"
           @pointerdown.prevent="onPointer(k.midi)"
         ></button>
@@ -28,7 +28,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed } from 'vue'
 import { MIN_MIDI, MAX_MIDI, isBlackKey, midiToPitchName } from '../music.js'
 import { playNote } from '../audio.js'
 
@@ -39,20 +39,10 @@ const props = defineProps({
 })
 const emit = defineEmits(['note'])
 
-const MAX_WHITE_W = 30
-const WHITE_COUNT = 15
-
-// 白键宽随容器伸缩：15 个白键在 375px 视口下一屏放得下，桌面端上限 30px。
-// wrapRef 由 ResizeObserver 测量容器宽度，whiteW = min(30, (容器宽 - 4) / 15)。
-const wrapRef = ref(null)
-const wrapWidth = ref(0)
-let ro = null
-
-const whiteW = computed(() => {
-  if (!wrapWidth.value) return MAX_WHITE_W
-  return Math.max(16, Math.min(MAX_WHITE_W, Math.floor((wrapWidth.value - 4) / WHITE_COUNT)))
-})
-const blackW = computed(() => Math.max(10, Math.round(whiteW.value * 0.6)))
+// 固定键宽，对齐 interval-chord-web「键盘模式」：白键 40px、黑键 24px。
+// 15 个白键总宽 604px，移动端容器窄时 .keyboard-wrap 横向滚动、键不缩小。
+const WHITE_W = 40
+const BLACK_W = 24
 
 const allKeys = computed(() => {
   const list = []
@@ -63,15 +53,15 @@ const allKeys = computed(() => {
 })
 const whiteKeys = computed(() => {
   let idx = 0
-  return allKeys.value.filter((k) => !k.black).map((k) => ({ ...k, left: idx++ * whiteW.value }))
+  return allKeys.value.filter((k) => !k.black).map((k) => ({ ...k, left: idx++ * WHITE_W }))
 })
 const blackKeys = computed(() => {
   return allKeys.value.filter((k) => k.black).map((k) => {
     const whitesBefore = allKeys.value.filter((x) => !x.black && x.midi < k.midi).length
-    return { ...k, left: whitesBefore * whiteW.value - blackW.value / 2 }
+    return { ...k, left: whitesBefore * WHITE_W - BLACK_W / 2 }
   })
 })
-const pianoWidth = computed(() => whiteKeys.value.length * whiteW.value + 4)
+const pianoWidth = computed(() => whiteKeys.value.length * WHITE_W + 4)
 
 function stateClass(midi) {
   const s = props.keyStates[midi]
@@ -88,23 +78,12 @@ function emitNote(midi) {
 function onPointer(midi) {
   emitNote(midi)
 }
-
-onMounted(() => {
-  ro = new ResizeObserver((entries) => {
-    const w = entries[0] && entries[0].contentRect.width ? entries[0].contentRect.width : 0
-    wrapWidth.value = w
-  })
-  if (wrapRef.value) ro.observe(wrapRef.value)
-})
-onUnmounted(() => {
-  if (ro) ro.disconnect()
-})
 </script>
 
 <style scoped>
 .pk-root { width: 100%; }
 .keyboard-wrap { padding: 8px 0; }
-.piano { position: relative; user-select: none; }
+.piano { position: relative; margin: 0 auto; user-select: none; }
 .pk-key {
   position: absolute;
   border: 1px solid #909399;
@@ -117,7 +96,7 @@ onUnmounted(() => {
   -webkit-tap-highlight-color: transparent;
 }
 .pk-white {
-  height: 140px;
+  height: 172px;
   background: #fff;
   top: 0;
   display: flex;
@@ -126,7 +105,7 @@ onUnmounted(() => {
   padding-bottom: 4px;
 }
 .pk-black {
-  height: 88px;
+  height: 108px;
   background: #1f2329;
   color: #f0f2f5;
   top: 0;

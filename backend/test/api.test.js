@@ -99,7 +99,22 @@ test('API 全链路冒烟', async (t) => {
   }
   modes.push(scale.body);
 
-  const totals = [5, 6, 75];
+  const intervalBad = await post('interval', { count: 5, difficulty: 'xxx' });
+  assert.equal(intervalBad.status, 400);
+  assert.equal(intervalBad.body.error.code, 'BAD_SETTINGS');
+
+  const interval = await post('interval', { count: 5, difficulty: 'advanced' });
+  assert.equal(interval.status, 201);
+  assert.equal(interval.body.questions.length, 5);
+  for (const q of interval.body.questions) {
+    assert.equal(q.prompt.type, 'interval');
+    assert.ok(q.prompt.semitones >= 1 && q.prompt.semitones <= 24);
+    assert.ok(q.prompt.direction === 'up' || q.prompt.direction === 'down');
+    assert.equal(q.answer.pitchClasses.length, 2);
+  }
+  modes.push(interval.body);
+
+  const totals = [5, 6, 75, 5];
   for (let i = 0; i < modes.length; i++) {
     const qs = modes[i].questions;
     const answers = qs.map(q => {
@@ -124,21 +139,23 @@ test('API 全链路冒烟', async (t) => {
   assert.equal(statsBody.users.length, 1);
   const u = statsBody.users[0];
   assert.equal(u.username, 'alice');
-  assert.equal(u.totalNotes, 5 + 6 + 75);
+  assert.equal(u.totalNotes, 5 + 6 + 75 + 5);
   assert.equal(u.correctNotes, u.totalNotes);
   assert.equal(u.accuracy, 1);
-  assert.ok(u.byMode.staff && u.byMode.chord && u.byMode.scale);
-  assert.deepEqual(Object.keys(u.byMode), ['staff', 'chord', 'scale']);
+  assert.ok(u.byMode.staff && u.byMode.chord && u.byMode.scale && u.byMode.interval);
+  assert.deepEqual(Object.keys(u.byMode), ['staff', 'chord', 'scale', 'interval']);
   assert.equal(u.byMode.scale.totalNotes, 75);
   assert.equal(u.byMode.scale.correctNotes, 75);
   assert.equal(u.byMode.scale.accuracy, 1);
+  assert.equal(u.byMode.interval.totalNotes, 5);
+  assert.equal(u.byMode.interval.correctNotes, 5);
 
   const detail = await fetch(base + '/api/admin/stats/' + u.id, { headers: { cookie: admin.header() } });
   const detailBody = await detail.json();
   assert.equal(detail.status, 200);
   assert.equal(detailBody.user.id, u.id);
-  assert.equal(detailBody.exercises.length, 3);
-  assert.deepEqual(detailBody.exercises.map(e => e.mode).sort(), ['chord', 'scale', 'staff']);
+  assert.equal(detailBody.exercises.length, 4);
+  assert.deepEqual(detailBody.exercises.map(e => e.mode).sort(), ['chord', 'interval', 'scale', 'staff']);
 
   const logout = await fetch(base + '/api/auth/logout', { method: 'POST', headers: { cookie: user.header() } });
   user.set(logout);

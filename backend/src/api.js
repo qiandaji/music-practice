@@ -213,7 +213,7 @@ api.delete('/admin/invite-codes/:id', auth.requireAdmin, (req, res) => {
 
 api.get('/admin/stats', auth.requireAdmin, (req, res) => {
   const users = db.prepare('SELECT id, username, created_at FROM users ORDER BY id ASC').all();
-  const modeNames = ['staff', 'chord', 'scale'];
+  const modeNames = ['staff', 'chord', 'scale', 'interval'];
   const byModeStmt = db.prepare('SELECT SUM(total_notes) AS t, SUM(correct_notes) AS c, SUM(duration_ms) AS d FROM exercises WHERE user_id = ? AND mode = ?');
   const usersJson = users.map(u => {
     const agg = db.prepare('SELECT SUM(duration_ms) AS d, SUM(total_notes) AS t, SUM(correct_notes) AS c FROM exercises WHERE user_id = ?').get(u.id);
@@ -297,7 +297,7 @@ api.delete('/admin/users/:userId', auth.requireAdmin, (req, res) => {
 
 api.post('/exercises', auth.requireUser, (req, res) => {
   const { mode, settings } = req.body ?? {};
-  if (!['staff', 'chord', 'scale'].includes(mode)) {
+  if (!['staff', 'chord', 'scale', 'interval'].includes(mode)) {
     return fail(res, 400, 'BAD_SETTINGS', '练习模式无效');
   }
   const count = settings?.count ?? 10;
@@ -326,7 +326,7 @@ api.post('/exercises', auth.requireUser, (req, res) => {
     }
     normalized = qualities ? { count, qualities } : { count };
     questions = music.generateChordQuestions(count, qualities);
-  } else {
+  } else if (mode === 'scale') {
     const valid = new Set(music.SCALE_CATEGORIES);
     let categories = null;
     if (settings?.categories !== undefined && settings?.categories !== null) {
@@ -339,6 +339,13 @@ api.post('/exercises', auth.requireUser, (req, res) => {
     }
     normalized = categories ? { count, categories } : { count };
     questions = music.generateScaleQuestions(count, categories);
+  } else {
+    const difficulty = settings?.difficulty ?? 'basic';
+    if (!['basic', 'entry', 'advanced'].includes(difficulty)) {
+      return fail(res, 400, 'BAD_SETTINGS', 'difficulty 无效');
+    }
+    normalized = { count, difficulty };
+    questions = music.generateIntervalQuestions(count, difficulty);
   }
   const token = issueToken({ mode, settings: normalized, questions, exp: Date.now() + TOKEN_TTL_MS });
   res.status(201).json({ token, questions });
@@ -355,7 +362,7 @@ api.post('/exercises/complete', auth.requireUser, (req, res) => {
     return fail(res, 400, 'BAD_ANSWER', '练习时长无效');
   }
   const { mode, settings, questions } = v.data;
-  if (!['staff', 'chord', 'scale'].includes(mode) || questions.length === 0) {
+  if (!['staff', 'chord', 'scale', 'interval'].includes(mode) || questions.length === 0) {
     return fail(res, 400, 'TOKEN_INVALID', '题目令牌无效');
   }
   const byId = new Map();
@@ -379,6 +386,9 @@ api.post('/exercises/complete', auth.requireUser, (req, res) => {
       const expected = q.answer?.notes ?? [];
       totalNotes += expected.length;
       correctNotes += music.judgeScale(expected, notes);
+    } else if (type === 'interval') {
+      totalNotes += 1;
+      if (music.judgeInterval(q, notes)) correctNotes += 1;
     } else {
       totalNotes += 1;
       if (music.judgeStaff(q.answer?.notes?.[0], notes)) correctNotes += 1;

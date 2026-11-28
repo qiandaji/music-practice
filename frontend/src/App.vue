@@ -56,6 +56,7 @@ const views = {
   staff: defineAsyncComponent(() => import('./views/StaffPracticeView.vue')),
   chord: defineAsyncComponent(() => import('./views/ChordPracticeView.vue')),
   scale: defineAsyncComponent(() => import('./views/ScalePracticeView.vue')),
+  interval: defineAsyncComponent(() => import('./views/IntervalPracticeView.vue')),
   admin: defineAsyncComponent(() => import('./views/AdminView.vue')),
 }
 

@@ -85,6 +85,39 @@ export function chordNameZh(root, quality) {
   return root.name + ' ' + quality.nameZh;
 }
 
+export const INTERVAL_TABLE = [
+  { name: '小二度', degree: 2, semitones: 1 },
+  { name: '大二度', degree: 2, semitones: 2 },
+  { name: '小三度', degree: 3, semitones: 3 },
+  { name: '大三度', degree: 3, semitones: 4 },
+  { name: '纯四度', degree: 4, semitones: 5 },
+  { name: '三全音', degree: 4, semitones: 6 },
+  { name: '纯五度', degree: 5, semitones: 7 },
+  { name: '小六度', degree: 6, semitones: 8 },
+  { name: '大六度', degree: 6, semitones: 9 },
+  { name: '小七度', degree: 7, semitones: 10 },
+  { name: '大七度', degree: 7, semitones: 11 },
+  { name: '纯八度', degree: 8, semitones: 12 },
+  { name: '小九度', degree: 9, semitones: 13 },
+  { name: '大九度', degree: 9, semitones: 14 },
+  { name: '小十度', degree: 10, semitones: 15 },
+  { name: '大十度', degree: 10, semitones: 16 },
+  { name: '纯十一度', degree: 11, semitones: 17 },
+  { name: '增十一度', degree: 11, semitones: 18 },
+  { name: '纯十二度', degree: 12, semitones: 19 },
+  { name: '小十三度', degree: 13, semitones: 20 },
+  { name: '大十三度', degree: 13, semitones: 21 },
+  { name: '小十四度', degree: 14, semitones: 22 },
+  { name: '大十四度', degree: 14, semitones: 23 },
+  { name: '纯十五度', degree: 15, semitones: 24 },
+];
+
+const INTERVAL_SEMITONE_SETS = {
+  basic: new Set([1, 2, 3, 4, 5, 7, 12]),
+  entry: new Set(Array.from({ length: 12 }, (_, i) => i + 1)),
+  advanced: new Set(Array.from({ length: 24 }, (_, i) => i + 1)),
+};
+
 export function randomPitch(rng = Math.random) {
   const midi = RANGE.minMidi + Math.floor(rng() * (RANGE.maxMidi - RANGE.minMidi + 1));
   return midiToPitch(midi);
@@ -290,6 +323,49 @@ export function generateChordQuestions(count, qualities = null, rng = Math.rando
   }));
 }
 
+function intervalTargetPitch(root, degree, semitones, direction) {
+  const rootIdx = LETTERS.indexOf(root.step);
+  const sign = direction === 'up' ? 1 : -1;
+  const letter = LETTERS[(((rootIdx + sign * (degree - 1)) % 7) + 7) % 7];
+  const rootPc = mod12(LETTER_PC[root.step] + root.alter);
+  const targetPc = mod12(rootPc + sign * semitones);
+  let alter = ((targetPc - LETTER_PC[letter]) % 12 + 12) % 12;
+  if (alter > 6) alter -= 12;
+  return { step: letter, alter };
+}
+
+export function generateIntervalQuestions(count, difficulty = 'basic', rng = Math.random) {
+  const allowed = INTERVAL_SEMITONE_SETS[difficulty] ?? INTERVAL_SEMITONE_SETS.basic;
+  const items = INTERVAL_TABLE.filter(i => allowed.has(i.semitones));
+  const all = [];
+  for (const root of CHORD_ROOTS) {
+    for (const item of items) {
+      for (const direction of ['up', 'down']) all.push({ root, item, direction });
+    }
+  }
+  return sampleItems(count, all, rng, ({ root, item, direction }, id) => {
+    const rootPc = mod12(LETTER_PC[root.step] + root.alter);
+    const target = intervalTargetPitch(root, item.degree, item.semitones, direction);
+    const rootNote = { step: root.step, alter: root.alter, octave: 4 };
+    const targetNote = { ...target, octave: 4 };
+    return {
+      id,
+      prompt: {
+        type: 'interval',
+        rootName: root.name,
+        rootPc,
+        intervalName: item.name,
+        semitones: item.semitones,
+        degree: item.degree,
+        direction,
+      },
+      answer: {
+        pitchClasses: direction === 'up' ? [rootNote, targetNote] : [targetNote, rootNote],
+      },
+    };
+  });
+}
+
 const SCALE_NAMED = {
   major: { name: '自然大调', seq: [0, 2, 4, 5, 7, 9, 11, 0, 11, 9, 7, 5, 4, 2, 0] },
   naturalMinor: { name: '自然小调', seq: [0, 2, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 2, 0] },
@@ -430,6 +506,27 @@ export function judgeChord(expectedPitchClasses, notes) {
   if (expect.size !== actual.size) return false;
   for (const pc of expect) {
     if (!actual.has(pc)) return false;
+  }
+  return true;
+}
+
+export function judgeInterval(question, notes) {
+  const expected = question?.answer?.pitchClasses;
+  if (!Array.isArray(expected) || !Array.isArray(notes) || notes.length !== 2) return false;
+  const countPcs = (arr) => {
+    const m = new Map();
+    for (const n of arr) {
+      if (!isPitch(n)) return null;
+      const pc = pitchToPc(n);
+      m.set(pc, (m.get(pc) ?? 0) + 1);
+    }
+    return m;
+  };
+  const a = countPcs(expected);
+  const b = countPcs(notes);
+  if (!a || !b || a.size !== b.size) return false;
+  for (const [pc, count] of a) {
+    if (b.get(pc) !== count) return false;
   }
   return true;
 }

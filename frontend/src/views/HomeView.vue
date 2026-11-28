@@ -20,6 +20,11 @@
         <p class="hint">看题名按顺序弹出上行再下行，弹够音数自动判定</p>
         <el-button type="primary" @click="go('scale')">开始</el-button>
       </el-card>
+      <el-card class="mode-card">
+        <h3>🎶 音程练习</h3>
+        <p class="hint">看「根音 上方/下方 音程名」在键盘上选出两个音，提交后即时判定</p>
+        <el-button type="primary" @click="go('interval')">开始</el-button>
+      </el-card>
     </div>
   </div>
 </template>

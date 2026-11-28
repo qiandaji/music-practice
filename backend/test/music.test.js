@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CHORD_ROOTS, CHORD_QUALITIES, SCALE_CATEGORIES, chordTones, chordSymbolFor, chordNameZh,
-  generateStaffQuestions, generateChordQuestions, generateScaleQuestions,
-  pitchToMidi, pitchToPc, mod12, judgeStaff, judgeChord, judgeScale,
+  CHORD_ROOTS, CHORD_QUALITIES, SCALE_CATEGORIES, INTERVAL_TABLE, chordTones, chordSymbolFor, chordNameZh,
+  generateStaffQuestions, generateChordQuestions, generateScaleQuestions, generateIntervalQuestions,
+  pitchToMidi, pitchToPc, mod12, judgeStaff, judgeChord, judgeScale, judgeInterval,
   RANGE,
 } from '../src/music.js';
 
@@ -292,6 +292,78 @@ test('scale 出题：全类与各类序列严格符合契约', () => {
   }
   assert.equal(qiNames.size, 15);
   assert.deepEqual(generateScaleQuestions(5, []), []);
+});
+
+const LETTERS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
+const LETTER_PC = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+const INTERVAL_NAME_SEMITONES = new Map(INTERVAL_TABLE.map(i => [i.name, i.semitones]));
+
+test('interval 出题：24 项表、三难度范围、拼写与方向', () => {
+  assert.equal(INTERVAL_TABLE.length, 24);
+  const basic = new Set([1, 2, 3, 4, 5, 7, 12]);
+  const entry = new Set(Array.from({ length: 12 }, (_, i) => i + 1));
+  const advanced = new Set(Array.from({ length: 24 }, (_, i) => i + 1));
+  const cases = [['basic', basic], ['entry', entry], ['advanced', advanced]];
+  for (const [difficulty, allowed] of cases) {
+    const qs = generateIntervalQuestions(20, difficulty, lcg(difficulty.length));
+    assert.equal(qs.length, 20, difficulty);
+    const seen = new Set();
+    for (const q of qs) {
+      const semi = q.prompt.semitones;
+      assert.ok(allowed.has(semi), difficulty + ' 越界半音 ' + semi);
+      assert.equal(q.prompt.type, 'interval');
+      assert.equal(q.prompt.intervalName, [...INTERVAL_NAME_SEMITONES.entries()].find(([, s]) => s === semi)[0]);
+      assert.equal(q.prompt.degree, INTERVAL_TABLE.find(i => i.semitones === semi).degree);
+      assert.ok(q.prompt.direction === 'up' || q.prompt.direction === 'down');
+      const root = CHORD_ROOTS.find(r => r.name === q.prompt.rootName);
+      assert.ok(root, '未知根音 ' + q.prompt.rootName);
+      const rootPc = mod12(LETTER_PC[root.step] + root.alter);
+      assert.equal(q.prompt.rootPc, rootPc);
+      const sign = q.prompt.direction === 'up' ? 1 : -1;
+      const targetPc = mod12(rootPc + sign * semi);
+      assert.equal(q.answer.pitchClasses.length, 2);
+      for (const n of q.answer.pitchClasses) {
+        assert.ok(typeof n.step === 'string' && Number.isInteger(n.alter) && n.octave === 4);
+      }
+      const [first, second] = q.answer.pitchClasses;
+      const rootNote = q.prompt.direction === 'up' ? first : second;
+      const targetNote = q.prompt.direction === 'up' ? second : first;
+      assert.equal(pitchToPc(rootNote), rootPc);
+      assert.equal(rootNote.step, root.step);
+      assert.equal(rootNote.alter, root.alter);
+      assert.equal(pitchToPc(targetNote), targetPc);
+      const rootIdx = LETTERS.indexOf(root.step);
+      const letter = LETTERS[(((rootIdx + sign * (q.prompt.degree - 1)) % 7) + 7) % 7];
+      assert.equal(targetNote.step, letter);
+      let expectedAlter = ((targetPc - LETTER_PC[letter]) % 12 + 12) % 12;
+      if (expectedAlter > 6) expectedAlter -= 12;
+      assert.equal(targetNote.alter, expectedAlter);
+      seen.add(rootPc + ':' + semi + ':' + q.prompt.direction);
+    }
+    assert.equal(seen.size, 20, difficulty + ' 出现重复题');
+  }
+  const full = generateIntervalQuestions(576, 'advanced');
+  assert.equal(full.length, 576);
+  assert.equal(new Set(full.map(q => q.prompt.rootName)).size, 12);
+});
+
+test('judgeInterval：两音多重集判定（等音合并、顺序/八度无关、纯八度同音级）', () => {
+  const maj3 = {
+    answer: { pitchClasses: [{ step: 'C', alter: 0, octave: 4 }, { step: 'E', alter: 0, octave: 4 }] },
+  };
+  assert.equal(judgeInterval(maj3, [{ step: 'C', alter: 0, octave: 5 }, { step: 'E', alter: 0, octave: 4 }]), true);
+  assert.equal(judgeInterval(maj3, [{ step: 'B', alter: 1, octave: 4 }, { step: 'E', alter: 0, octave: 4 }]), true);
+  assert.equal(judgeInterval(maj3, [{ step: 'E', alter: 0, octave: 4 }, { step: 'C', alter: 0, octave: 4 }]), true);
+  assert.equal(judgeInterval(maj3, [{ step: 'C', alter: 0, octave: 4 }, { step: 'D', alter: 0, octave: 4 }]), false);
+  assert.equal(judgeInterval(maj3, [{ step: 'C', alter: 0, octave: 4 }]), false);
+  assert.equal(judgeInterval(maj3, [{ step: 'C', alter: 0, octave: 4 }, { step: 'E', alter: 0, octave: 4 }, { step: 'G', alter: 0, octave: 4 }]), false);
+  assert.equal(judgeInterval(maj3, null), false);
+  assert.equal(judgeInterval({}, []), false);
+  const octave = {
+    answer: { pitchClasses: [{ step: 'C', alter: 0, octave: 4 }, { step: 'C', alter: 0, octave: 4 }] },
+  };
+  assert.equal(judgeInterval(octave, [{ step: 'C', alter: 0, octave: 4 }, { step: 'C', alter: 0, octave: 5 }]), true);
+  assert.equal(judgeInterval(octave, [{ step: 'C', alter: 0, octave: 4 }, { step: 'D', alter: 0, octave: 4 }]), false);
 });
 
 test('judgeStaff：恰好 1 个音符且 step/alter 全等（八度不限）', () => {

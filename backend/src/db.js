@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS invite_codes (
 CREATE TABLE IF NOT EXISTS exercises (
   id            INTEGER PRIMARY KEY,
   user_id       INTEGER NOT NULL REFERENCES users(id),
-  mode          TEXT NOT NULL CHECK(mode IN ('staff','chord','scale')),
+  mode          TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval')),
   settings      TEXT NOT NULL,
   total_notes   INTEGER NOT NULL,
   correct_notes INTEGER NOT NULL,
@@ -38,6 +38,37 @@ CREATE TABLE IF NOT EXISTS exercises (
 CREATE INDEX IF NOT EXISTS idx_exercises_user ON exercises(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_invite_codes_created ON invite_codes(created_at DESC, id DESC);
 `);
+
+const exercisesSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'exercises'").get();
+if (!exercisesSql || !String(exercisesSql.sql).includes('interval')) {
+  db.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    db.exec(`
+      BEGIN;
+      CREATE TABLE exercises_new (
+        id            INTEGER PRIMARY KEY,
+        user_id       INTEGER NOT NULL REFERENCES users(id),
+        mode          TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval')),
+        settings      TEXT NOT NULL,
+        total_notes   INTEGER NOT NULL,
+        correct_notes INTEGER NOT NULL,
+        duration_ms   INTEGER NOT NULL,
+        created_at    INTEGER NOT NULL
+      );
+      INSERT INTO exercises_new (id, user_id, mode, settings, total_notes, correct_notes, duration_ms, created_at)
+        SELECT id, user_id, mode, settings, total_notes, correct_notes, duration_ms, created_at FROM exercises;
+      DROP TABLE exercises;
+      ALTER TABLE exercises_new RENAME TO exercises;
+      CREATE INDEX IF NOT EXISTS idx_exercises_user ON exercises(user_id, id DESC);
+      COMMIT;
+    `);
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch {}
+    db.exec('PRAGMA foreign_keys = ON;');
+    throw e;
+  }
+  db.exec('PRAGMA foreign_keys = ON;');
+}
 
 export function metaGet(key) {
   const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key);
