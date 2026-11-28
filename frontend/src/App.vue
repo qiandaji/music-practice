@@ -17,6 +17,7 @@
     <main class="page">
       <component :is="views[state.view] || HomeView" />
     </main>
+    <footer class="app-footer">系统由咕咚星球音乐工作室运行维护·当前版本 v{{ APP_VERSION }}</footer>
   </el-config-provider>
 </template>
 
@@ -26,6 +27,8 @@ import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { state, go, resetSession } from './store.js'
 import { api, setUnauthorizedHandlers } from './api.js'
 import HomeView from './views/HomeView.vue'
+
+const APP_VERSION = __APP_VERSION__
 
 const views = {
   login: defineAsyncComponent(() => import('./views/LoginView.vue')),
