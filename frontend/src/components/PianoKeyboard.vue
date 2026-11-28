@@ -1,20 +1,5 @@
 <template>
   <div class="pk-root">
-    <div class="pk-toolbar">
-      <span class="pk-window">电脑键盘窗口：C4–C6</span>
-      <el-popover placement="bottom" width="480" trigger="click">
-        <template #reference>
-          <el-button size="small" text type="primary">键盘映射说明</el-button>
-        </template>
-        <div class="pk-legend">
-          <p>白键行：A S D F G H J K L ; ' Z X C V</p>
-          <p>对应音：C4 D4 E4 F4 G4 A4 B4 C5 D5 E5 F5 G5 A5 B5 C6</p>
-          <p>黑键行：W E R T Y U I O P [</p>
-          <p>对应音：C#4 D#4 F#4 G#4 A#4 C#5 D#5 F#5 G#5 A#5</p>
-          <p>窗口固定为 C4–C6，无八度移位快捷键。</p>
-        </div>
-      </el-popover>
-    </div>
     <div ref="wrapRef" class="keyboard-wrap">
       <div class="piano" :style="{ width: pianoWidth + 'px', height: '150px' }">
         <button
@@ -44,14 +29,13 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import {
-  MIN_MIDI, MAX_MIDI, isBlackKey, midiToPitchName, keyboardNoteForKey,
-} from '../music.js'
+import { MIN_MIDI, MAX_MIDI, isBlackKey, midiToPitchName } from '../music.js'
 import { playNote } from '../audio.js'
 
 const props = defineProps({
   keyStates: { type: Object, default: () => ({}) },
   interactive: { type: Boolean, default: true },
+  sound: { type: Boolean, default: true },
 })
 const emit = defineEmits(['note'])
 
@@ -98,21 +82,11 @@ function stateClass(midi) {
 }
 function emitNote(midi) {
   if (midi < MIN_MIDI || midi > MAX_MIDI) return
-  playNote(midi)
+  if (props.sound) playNote(midi)
   if (props.interactive) emit('note', midi)
 }
 function onPointer(midi) {
   emitNote(midi)
-}
-
-function onKeydown(e) {
-  if (e.ctrlKey || e.metaKey || e.altKey) return
-  if (e.repeat) return
-  const midi = keyboardNoteForKey(e.key.toLowerCase())
-  if (midi != null && midi >= MIN_MIDI && midi <= MAX_MIDI) {
-    e.preventDefault()
-    emitNote(midi)
-  }
 }
 
 onMounted(() => {
@@ -121,18 +95,14 @@ onMounted(() => {
     wrapWidth.value = w
   })
   if (wrapRef.value) ro.observe(wrapRef.value)
-  window.addEventListener('keydown', onKeydown)
 })
 onUnmounted(() => {
   if (ro) ro.disconnect()
-  window.removeEventListener('keydown', onKeydown)
 })
 </script>
 
 <style scoped>
 .pk-root { width: 100%; }
-.pk-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
-.pk-window { color: #606266; font-size: 13px; }
 .keyboard-wrap { padding: 8px 0; }
 .piano { position: relative; user-select: none; }
 .pk-key {
@@ -171,5 +141,4 @@ onUnmounted(() => {
 .pk-selected { background: #79bbff !important; border-color: #409eff !important; }
 .pk-correct { background: #67c23a !important; border-color: #529b2e !important; }
 .pk-wrong { background: #f56c6c !important; border-color: #d9534f !important; }
-.pk-legend p { margin: 4px 0; font-size: 12px; color: #606266; }
 </style>

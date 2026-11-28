@@ -1,17 +1,8 @@
-// 音高编码与计算机键盘映射
+// 音高编码与音级工具
 // pitch = { step:'C'|'D'|'E'|'F'|'G'|'A'|'B', alter:-2..2, octave:number }，C4=中央C
 // 音域 C4(MIDI 60) ~ C6(MIDI 84)
-//
-// 电脑键盘映射方案（固定窗口 C4–C6，无八度移位）：
-//   白键行（15 个白键，从 C4 起）：
-//     A S D F G H J K L ; ' Z X C V
-//     C4 D4 E4 F4 G4 A4 B4 C5 D5 E5 F5 G5 A5 B5 C6
-//   黑键行（10 个黑键）：
-//     W E R T Y U I O P [
-//     C#4 D#4 F#4 G#4 A#4 C#5 D#5 F#5 G#5 A#5
 export const MIN_MIDI = 60 // C4
 export const MAX_MIDI = 84 // C6
-export const KB_BASE_DEFAULT = 60 // C4
 
 const STEP_SEMITONE = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }
 const SHARP_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
@@ -23,6 +14,28 @@ export function pitchToMidi(p) {
 // 音级号 0–11（等音合并：C#/Db 同号），用于和弦组成音集合比较
 export function pitchToPc(p) {
   return ((STEP_SEMITONE[p.step] + p.alter) % 12 + 12) % 12
+}
+const CHORD_INTERVAL_NAMES = {
+  '0,4,7': '根音、大三度、纯五度',
+  '0,3,7': '根音、小三度、纯五度',
+  '0,3,6': '根音、小三度、减五度',
+  '0,4,8': '根音、大三度、增五度',
+  '0,4,7,10': '根音、大三度、纯五度、小七度',
+  '0,4,7,11': '根音、大三度、纯五度、大七度',
+  '0,3,7,10': '根音、小三度、纯五度、小七度',
+  '0,3,6,10': '根音、小三度、减五度、小七度',
+  '0,3,6,9': '根音、小三度、减五度、减七度',
+}
+const INTERVAL_FALLBACK = ['根音', '小二度', '大二度', '小三度', '大三度', '纯四度', '减五度', '纯五度', '增五度', '减七度', '小七度', '大七度']
+// 和弦音程构成描述：相对根音半音偏移排序后查表，未命中时逐半音兜底命名
+export function chordIntervalText(pitchClasses) {
+  const pcs = pitchClasses.map(pitchToPc)
+  if (!pcs.length) return ''
+  const root = pcs[0]
+  const offsets = [...new Set(pcs.map((pc) => ((pc - root) % 12 + 12) % 12))].sort((a, b) => a - b)
+  const key = offsets.join(',')
+  if (CHORD_INTERVAL_NAMES[key]) return CHORD_INTERVAL_NAMES[key]
+  return offsets.map((o) => INTERVAL_FALLBACK[o]).join('、')
 }
 // 固定拼写（与契约 §7 和弦音级拼写一致）：C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B
 const PC_SPELLING = [
@@ -78,23 +91,4 @@ export function vexAccidental(p) {
   if (p.alter === -2) return 'bb'
   return null
 }
-export const KB_WHITE = [
-  { key: 'a', offset: 0 }, { key: 's', offset: 2 }, { key: 'd', offset: 4 },
-  { key: 'f', offset: 5 }, { key: 'g', offset: 7 }, { key: 'h', offset: 9 },
-  { key: 'j', offset: 11 }, { key: 'k', offset: 12 }, { key: 'l', offset: 14 },
-  { key: ';', offset: 16 }, { key: "'", offset: 17 }, { key: 'z', offset: 19 },
-  { key: 'x', offset: 21 }, { key: 'c', offset: 23 }, { key: 'v', offset: 24 },
-]
-export const KB_BLACK = [
-  { key: 'w', offset: 1 }, { key: 'e', offset: 3 }, { key: 'r', offset: 6 },
-  { key: 't', offset: 8 }, { key: 'y', offset: 10 }, { key: 'u', offset: 13 },
-  { key: 'i', offset: 15 }, { key: 'o', offset: 18 }, { key: 'p', offset: 20 },
-  { key: '[', offset: 22 },
-]
-export function keyboardNoteForKey(key, base = KB_BASE_DEFAULT) {
-  const w = KB_WHITE.find((k) => k.key === key)
-  if (w) return base + w.offset
-  const b = KB_BLACK.find((k) => k.key === key)
-  if (b) return base + b.offset
-  return null
-}
+

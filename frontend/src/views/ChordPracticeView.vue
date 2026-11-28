@@ -49,7 +49,8 @@
 import { computed, reactive, ref } from 'vue'
 import { api } from '../api.js'
 import PianoKeyboard from '../components/PianoKeyboard.vue'
-import { midiToPitch, pitchToPc } from '../music.js'
+import { midiToPitch, pitchToPc, chordIntervalText } from '../music.js'
+import { playChord } from '../audio.js'
 
 const phase = ref('setup')
 const count = ref(10)
@@ -128,15 +129,18 @@ function submitAnswer() {
   const got = selectedSet()
   const ok = got.size === expect.size && [...expect].every((k) => got.has(k))
   const s = {}
-  for (const m of selectedMidis) s[m] = ok ? 'correct' : 'wrong'
+  for (const m of selectedMidis) {
+    s[m] = expect.has(pitchToPc(midiToPitch(m))) ? 'correct' : 'wrong'
+  }
   keyStates.value = s
   feedback.value = {
     ok,
     message: ok
       ? '正确！'
-      : '错误，组成音：' + q.answer.pitchClasses.map(pcName).join('、'),
+      : '错误，组成音：' + q.answer.pitchClasses.map(pcName).join('、') + '；音程构成：' + chordIntervalText(q.answer.pitchClasses),
   }
   answers.value.push({ id: q.id, notes: [...selectedMidis].map(midiToPitch) })
+  playChord(q.answer.pitchClasses.map((pc) => 60 + pitchToPc(pc)), 0.9)
 }
 function nextQuestion() {
   if (idx.value + 1 < questions.value.length) {

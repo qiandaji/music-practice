@@ -27,7 +27,7 @@
         />
       </el-card>
       <el-card>
-        <PianoKeyboard :key-states="keyStates" @note="onNote" />
+        <PianoKeyboard :key-states="keyStates" :sound="false" @note="onNote" />
         <div class="action-row">
           <el-button v-if="!feedback" type="primary" :disabled="selectedMidi == null" @click="submitAnswer">提交答案</el-button>
           <el-button v-else type="primary" @click="nextQuestion">
