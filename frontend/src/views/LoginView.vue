@@ -12,6 +12,7 @@
         <div class="auth-actions">
           <el-button type="primary" :loading="loading" @click="submit">登录</el-button>
           <el-button text type="primary" @click="go('register')">没有账号？去注册</el-button>
+          <el-button text type="primary" @click="go('admin')">管理员登录</el-button>
         </div>
       </el-form>
     </el-card>

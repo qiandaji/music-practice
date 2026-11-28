@@ -10,6 +10,7 @@
       </template>
       <template v-else>
         <el-button size="small" @click="go('login')">登录</el-button>
+        <el-button size="small" type="primary" plain @click="go('admin')">管理员</el-button>
         <el-button size="small" type="primary" @click="go('register')">注册</el-button>
       </template>
     </header>
