@@ -1,3 +1,4 @@
+# 生产/低配服务器推荐用 README「预构建镜像」部署，避免服务器上源码构建占满内存与 CPU。
 services:
   music-practice:
     build: .

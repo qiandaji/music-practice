@@ -47,7 +47,6 @@
 
 <script setup>
 import { computed, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
 import { api } from '../api.js'
 import PianoKeyboard from '../components/PianoKeyboard.vue'
 import { midiToPitch, pitchClassKey } from '../music.js'

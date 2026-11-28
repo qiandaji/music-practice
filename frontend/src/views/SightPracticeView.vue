@@ -60,7 +60,6 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { ElMessage } from 'element-plus'
 import { api } from '../api.js'
 import PianoKeyboard from '../components/PianoKeyboard.vue'
 import StaffDisplay from '../components/StaffDisplay.vue'

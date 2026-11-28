@@ -4,7 +4,7 @@ WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
-RUN npm run build
+RUN NODE_OPTIONS=--max-old-space-size=1024 GOMAXPROCS=2 npm run build
 
 # ---- 阶段二：运行后端 + 托管前端静态文件 ----
 FROM node:24-alpine

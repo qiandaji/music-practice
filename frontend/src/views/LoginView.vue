@@ -20,7 +20,6 @@
 
 <script setup>
 import { ref } from 'vue'
-import { ElMessage } from 'element-plus'
 import { api } from '../api.js'
 import { state, go } from '../store.js'
 

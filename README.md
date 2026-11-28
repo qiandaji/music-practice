@@ -13,17 +13,47 @@
 ## 技术栈
 
 - 后端：Node.js 24（内置 node:sqlite）+ Express 4，单容器部署，无外部数据库。
-- 前端：Vue 3 + Vite 5 + Element Plus + VexFlow（五线谱渲染）+ Web Audio（键盘发音）。
+- 前端：Vue 3 + Vite 5 + Element Plus（按需引入）+ VexFlow（五线谱渲染）+ Web Audio（键盘发音）。
 - 音域：大谱表，低音谱表 E2–C4，高音谱表 C4–C6。
+- 前端已做资源优化：Element Plus 按需加载、路由懒加载，显著降低构建峰值内存与运行内存。
 
-## 部署（Docker Compose）
+## 部署（推荐：预构建镜像，无需在服务器上编译）
 
-前置要求：已安装 Docker 与 Docker Compose。
+> ⚠️ 源码构建会占用较多内存与 CPU。低配服务器（< 4GB 内存）上执行 `npm run build` 可能把整机拖到无响应、面板与其它容器都无法访问。**生产 / 1Panel 部署请优先使用预构建镜像。**
+
+### 1Panel / 服务器部署步骤
+
+1. 1Panel → 容器 → 编排 → 创建编排，粘贴以下 compose：
+
+```yaml
+services:
+  music-practice:
+    image: ghcr.io/qiandaji/music-practice:latest
+    container_name: music-practice
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - PORT=8080
+      - ADMIN_PASSWORD=请改成强密码
+```
+
+2. 启动后访问 `http://服务器IP:8080`，用 ADMIN_PASSWORD 登录管理员后台。
+
+镜像地址：`ghcr.io/qiandaji/music-practice`（tag：`latest`、`v1.1.0`、`v1.0.x`；公开，免登录拉取）。
+
+## 源码构建（仅开发 / 自建镜像）
+
+前置要求：已安装 Docker 与 Docker Compose，机器内存建议 ≥ 4GB。
 
 ```bash
 cd music-practice
 docker compose up -d --build
 ```
+
+Dockerfile 已内置构建资源上限（`NODE_OPTIONS=--max-old-space-size=1024`、`GOMAXPROCS=2`），配合 Element Plus 按需引入，构建峰值资源已大幅下降；即便如此，低配服务器仍建议用上面的预构建镜像。
 
 访问 <http://localhost:8080>。
 
@@ -52,33 +82,6 @@ docker compose up -d --build
 
 - 屏幕钢琴键可直接点击；电脑键盘映射默认对应 C4–C6 窗口（白键 A S D F G H J K L ; ' 与 Z X C V，黑键 W E R T Y U I O P [）。
 - ↑ / ↓ 在 C2–C4、C3–C5、C4–C6 三个八度窗口间切换。
-
-## 预构建镜像部署（1Panel / 服务器）
-
-镜像已发布到 GitHub 容器镜像库：`ghcr.io/qiandaji/music-practice`（tag：`latest`、`v1.0.0` 等，公开可见，免登录拉取）。
-
-### 1Panel 部署步骤
-
-1. 1Panel → 容器 → 编排 → 创建编排，粘贴以下 compose：
-
-```yaml
-services:
-  music-practice:
-    image: ghcr.io/qiandaji/music-practice:latest
-    container_name: music-practice
-    restart: unless-stopped
-    ports:
-      - "8080:8080"
-    volumes:
-      - ./data:/app/data
-    environment:
-      - PORT=8080
-      - ADMIN_PASSWORD=请改成强密码
-```
-
-2. 启动后访问 `http://服务器IP:8080`，用 ADMIN_PASSWORD 登录管理员后台。
-
-> 每次发布新版本会同步更新 `latest` 标签；仓库自带 `docker-compose.yml` 也可用于源码构建（见上一节）。
 
 ## 本地开发（不使用 Docker）
 
