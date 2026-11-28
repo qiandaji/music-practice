@@ -73,7 +73,7 @@ GET /api/health -> 200 {ok:true}（无需登录）
 ### staff（单音识谱）
 - 从 E2–C6 全音域（12 半音等概率，自然音与升降音都出）随机抽 count 个不重复音。
 - prompt {type:'note', clef:'treble'|'bass', pitch:{step,alter,octave}}；clef 规则：pitch >= C4 用 treble，否则 bass。
-- answer {notes:[pitch]}（单元素）。判定：用户提交 notes 恰好 1 个且 step/alter/octave 全等。
+- answer {notes:[pitch]}（单元素）。判定：用户提交 notes 恰好 1 个且 step/alter 全等（只判音名，不判八度）。
 
 ### chord（功能和弦组成音）
 - 和弦集合（根音用固定拼写 C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B）：
@@ -91,15 +91,15 @@ GET /api/health -> 200 {ok:true}（无需登录）
 - prompt {type:'melody', keyName:'G 大调', keySignature:'G'(VexFlow 兼容串，小调可用 'Am' 形式或相对大调，实现时以 VexFlow 实际支持为准并保证谱面调号正确), timeSignature:'4/4', measures:[{number:0..n-1, notes:[{pitch, duration:'q'|'h'|'8', beat:0..3.5(起始拍)}]}]}
   measures 每项是该小节全部音符（含落在哪个谱表的规则见下）；高音谱表规则：pitch >= C4 归 treble，否则 bass（前端据此分谱渲染）。
 - answer {notes:[pitch,...]} = 全部音符按时间顺序的音高序列。
-- 判定：用户提交该题 notes 序列，逐位比对 pitch（step/alter/octave 全等），correct = 匹配位数，total = 旋律音数。
+- 判定：用户提交该题 notes 序列，逐位比对 step/alter（只判音名，不判八度），correct = 匹配位数，total = 旋律音数。
 
 ## 8. 前端要求（frontend 子代理范围）
 - 视图：注册（用户名+密码+邀请码）、登录、首页（选练习模式）、五线谱练习、功能谱练习、视奏练习、管理员（密码登录；邀请码管理：列表/生成/删除；用户统计：总表+单用户明细）。
-- PianoKeyboard.vue：屏幕钢琴键 E2–C6（白键+黑键，可横向滚动或缩放）；电脑键盘映射覆盖全音域（默认窗口 C4–C6，用快捷键上下移八度窗口，映射方案自定并在 README 说明）；按键有 Web Audio 合成音（短包络振荡器，无外部音频资源）；选中/正确/错误视觉状态。
+- PianoKeyboard.vue：屏幕钢琴键固定 C4–C6 两个八度（白键+黑键，宽度自适应容器，移动端无需横向滚动）；电脑键盘映射固定 C4–C6 窗口（无八度移位，映射方案自定并在 README 说明）；按键有 Web Audio 合成音（短包络振荡器，无外部音频资源）；选中/正确/错误视觉状态。
 - StaffDisplay.vue：用 vexflow 渲染；单音题显示对应单谱表（treble/bass）；旋律题渲染大谱表（GrandStaff）+ 调号 + 4/4 拍号，当前待弹音高亮。
 - 练习流程：设置→开始→逐题作答（即时反馈，错题显示正确答案）→提交 complete→显示本次汇总（正确数/总数/准确率/用时）。
-- 视奏流程：生成后谱面常显，用户按顺序在键盘弹奏旋律音（节奏不计分，只按音高序列判定），逐音反馈。
-- api.js 封装 §6 全部端点（fetch + credentials）；未登录跳转登录页；管理员入口在登录后可见。
+- 视奏流程：生成后谱面常显，用户按顺序在键盘弹奏旋律音（节奏不计分，只按音名序列判定，八度不限），逐音反馈。
+- api.js 封装 §6 全部端点（fetch + credentials）；未登录跳转登录页；管理员入口页头常显（未登录也可直接进入管理员密码登录）。
 - 构建产物 frontend/dist；npm run build 必须零错误。
 
 ## 9. 本地验证命令（无 Docker 环境，用 Node 24）

@@ -21,7 +21,7 @@
           <el-button type="primary" :loading="loading" @click="start">生成旋律</el-button>
         </el-form-item>
       </el-form>
-      <p class="hint">生成后谱面常显，按顺序在键盘上弹奏旋律音；节奏不计分，只按音高序列判定。</p>
+      <p class="hint">生成后谱面常显，按顺序在键盘上弹奏旋律音；节奏不计分，只按音名序列判定，八度不限。</p>
     </el-card>
 
     <template v-else-if="phase === 'practicing'">
@@ -63,7 +63,7 @@ import { computed, ref } from 'vue'
 import { api } from '../api.js'
 import PianoKeyboard from '../components/PianoKeyboard.vue'
 import StaffDisplay from '../components/StaffDisplay.vue'
-import { pitchToMidi, pitchName, midiToPitch } from '../music.js'
+import { pitchClassLabel, pitchClassKey, midiToPitch } from '../music.js'
 
 const tonics = ['C', 'C#', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B']
 const phase = ref('setup')
@@ -134,7 +134,7 @@ function onNote(midi) {
   if (phase.value !== 'practicing' || done.value) return
   const expected = answerNotes.value[playedCount.value]
   if (!expected) return
-  if (midi === pitchToMidi(expected)) {
+  if (pitchClassKey(midiToPitch(midi)) === pitchClassKey(expected)) {
     playedNotes.value.push({ ...expected })
     playedCount.value += 1
     flash(midi, 'correct')
@@ -146,7 +146,7 @@ function onNote(midi) {
     playedNotes.value.push(midiToPitch(midi))
     playedCount.value += 1
     flash(midi, 'wrong')
-    ElMessage.warning('应为 ' + pitchName(expected))
+    ElMessage.warning('应为 ' + pitchClassLabel(expected))
     if (playedCount.value >= totalNotes.value) {
       done.value = true
       ElMessage.success('旋律弹奏完成，可提交汇总')

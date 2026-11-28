@@ -10,7 +10,7 @@
           <el-button type="primary" :loading="loading" @click="start">开始练习</el-button>
         </el-form-item>
       </el-form>
-      <p class="hint">随机单音谱面（高音/低音谱表），在键盘上选出对应的音。</p>
+      <p class="hint">随机单音谱面（高音/低音谱表），在键盘上选出对应的音；只判断音名，八度不限。</p>
     </el-card>
 
     <template v-else-if="phase === 'practicing'">
@@ -53,7 +53,7 @@ import { computed, ref } from 'vue'
 import { api } from '../api.js'
 import PianoKeyboard from '../components/PianoKeyboard.vue'
 import StaffDisplay from '../components/StaffDisplay.vue'
-import { pitchToMidi, pitchName, midiToPitch } from '../music.js'
+import { pitchClassLabel, pitchClassKey, midiToPitch } from '../music.js'
 
 const phase = ref('setup')
 const count = ref(10)
@@ -104,8 +104,6 @@ function onNote(midi) {
   keyStates.value = { [midi]: 'selected' }
 }
 function selectedPitchObject() {
-  const q = question.value
-  if (selectedMidi.value === pitchToMidi(q.prompt.pitch)) return { ...q.prompt.pitch }
   return midiToPitch(selectedMidi.value)
 }
 function submitAnswer() {
@@ -114,13 +112,12 @@ function submitAnswer() {
     return
   }
   const q = question.value
-  const ok = selectedMidi.value === pitchToMidi(q.answer.notes[0])
-  const states = { [selectedMidi.value]: ok ? 'correct' : 'wrong' }
-  if (!ok) states[pitchToMidi(q.answer.notes[0])] = 'correct'
-  keyStates.value = states
+  const answerPitch = q.answer.notes[0]
+  const ok = pitchClassKey(midiToPitch(selectedMidi.value)) === pitchClassKey(answerPitch)
+  keyStates.value = { [selectedMidi.value]: ok ? 'correct' : 'wrong' }
   feedback.value = {
     ok,
-    message: ok ? '正确！' : '错误，正确答案是 ' + pitchName(q.answer.notes[0]),
+    message: ok ? '正确！' : '错误，正确答案是 ' + pitchClassLabel(answerPitch),
   }
   answers.value.push({ id: q.id, notes: [selectedPitchObject()] })
 }

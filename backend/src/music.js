@@ -294,7 +294,8 @@ export function generateSightQuestion(settings, rng = Math.random) {
 }
 
 export function judgeStaff(expectedPitch, notes) {
-  return Array.isArray(notes) && notes.length === 1 && pitchesEqual(notes[0], expectedPitch);
+  return Array.isArray(notes) && notes.length === 1
+    && isPitch(notes[0]) && notes[0].step === expectedPitch.step && notes[0].alter === expectedPitch.alter;
 }
 
 export function judgeChord(expectedPitchClasses, notes) {
@@ -316,7 +317,7 @@ export function judgeSight(expectedNotes, notes) {
   if (!Array.isArray(notes)) return 0;
   let correct = 0;
   for (let i = 0; i < expectedNotes.length; i++) {
-    if (pitchesEqual(notes[i], expectedNotes[i])) correct++;
+    if (isPitch(notes[i]) && notes[i].step === expectedNotes[i].step && notes[i].alter === expectedNotes[i].alter) correct++;
   }
   return correct;
 }

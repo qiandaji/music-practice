@@ -1,23 +1,21 @@
 <template>
   <div class="pk-root">
     <div class="pk-toolbar">
-      <el-button size="small" @click="shiftBase(1)" :disabled="base >= 60">↑ 八度上移</el-button>
-      <el-button size="small" @click="shiftBase(-1)" :disabled="base <= 36">↓ 八度下移</el-button>
-      <span class="pk-window">电脑键盘窗口：{{ windowLabelText }}</span>
+      <span class="pk-window">电脑键盘窗口：C4–C6</span>
       <el-popover placement="bottom" width="480" trigger="click">
         <template #reference>
           <el-button size="small" text type="primary">键盘映射说明</el-button>
         </template>
         <div class="pk-legend">
           <p>白键行：A S D F G H J K L ; ' Z X C V</p>
-          <p>对应音：C D E F G A B C D E F G A B C（从窗口最低 C 起）</p>
+          <p>对应音：C4 D4 E4 F4 G4 A4 B4 C5 D5 E5 F5 G5 A5 B5 C6</p>
           <p>黑键行：W E R T Y U I O P [</p>
-          <p>对应音：C# D# F# G# A# C# D# F# G# A#</p>
-          <p>快捷键：↑ / ↓ 八度移位窗口；默认窗口 C4–C6。</p>
+          <p>对应音：C#4 D#4 F#4 G#4 A#4 C#5 D#5 F#5 G#5 A#5</p>
+          <p>窗口固定为 C4–C6，无八度移位快捷键。</p>
         </div>
       </el-popover>
     </div>
-    <div class="keyboard-wrap">
+    <div ref="wrapRef" class="keyboard-wrap">
       <div class="piano" :style="{ width: pianoWidth + 'px', height: '150px' }">
         <button
           v-for="k in whiteKeys"
@@ -25,7 +23,7 @@
           type="button"
           class="pk-key pk-white"
           :class="stateClass(k.midi)"
-          :style="{ left: k.left + 'px' }"
+          :style="{ left: k.left + 'px', width: whiteW + 'px' }"
           :title="k.name"
           @pointerdown.prevent="onPointer(k.midi)"
         >{{ k.name }}</button>
@@ -35,10 +33,10 @@
           type="button"
           class="pk-key pk-black"
           :class="stateClass(k.midi)"
-          :style="{ left: k.left + 'px' }"
+          :style="{ left: k.left + 'px', width: blackW + 'px' }"
           :title="k.name"
           @pointerdown.prevent="onPointer(k.midi)"
-        >{{ k.name }}</button>
+        ></button>
       </div>
     </div>
   </div>
@@ -47,8 +45,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
-  MIN_MIDI, MAX_MIDI, KB_BASE_DEFAULT, KB_SHIFTS, KB_WINDOW_SIZE,
-  isBlackKey, midiToPitchName, keyboardNoteForKey, windowLabel,
+  MIN_MIDI, MAX_MIDI, isBlackKey, midiToPitchName, keyboardNoteForKey,
 } from '../music.js'
 import { playNote } from '../audio.js'
 
@@ -58,12 +55,20 @@ const props = defineProps({
 })
 const emit = defineEmits(['note'])
 
-const WHITE_W = 30
-const WHITE_H = 140
-const BLACK_W = 18
-const BLACK_H = 88
+const MAX_WHITE_W = 30
+const WHITE_COUNT = 15
 
-const base = ref(KB_BASE_DEFAULT)
+// 白键宽随容器伸缩：15 个白键在 375px 视口下一屏放得下，桌面端上限 30px。
+// wrapRef 由 ResizeObserver 测量容器宽度，whiteW = min(30, (容器宽 - 4) / 15)。
+const wrapRef = ref(null)
+const wrapWidth = ref(0)
+let ro = null
+
+const whiteW = computed(() => {
+  if (!wrapWidth.value) return MAX_WHITE_W
+  return Math.max(16, Math.min(MAX_WHITE_W, Math.floor((wrapWidth.value - 4) / WHITE_COUNT)))
+})
+const blackW = computed(() => Math.max(10, Math.round(whiteW.value * 0.6)))
 
 const allKeys = computed(() => {
   const list = []
@@ -74,15 +79,15 @@ const allKeys = computed(() => {
 })
 const whiteKeys = computed(() => {
   let idx = 0
-  return allKeys.value.filter((k) => !k.black).map((k) => ({ ...k, left: idx++ * WHITE_W }))
+  return allKeys.value.filter((k) => !k.black).map((k) => ({ ...k, left: idx++ * whiteW.value }))
 })
 const blackKeys = computed(() => {
   return allKeys.value.filter((k) => k.black).map((k) => {
     const whitesBefore = allKeys.value.filter((x) => !x.black && x.midi < k.midi).length
-    return { ...k, left: whitesBefore * WHITE_W - BLACK_W / 2 }
+    return { ...k, left: whitesBefore * whiteW.value - blackW.value / 2 }
   })
 })
-const pianoWidth = computed(() => whiteKeys.value.length * WHITE_W + 4)
+const pianoWidth = computed(() => whiteKeys.value.length * whiteW.value + 4)
 
 function stateClass(midi) {
   const s = props.keyStates[midi]
@@ -99,44 +104,36 @@ function emitNote(midi) {
 function onPointer(midi) {
   emitNote(midi)
 }
-function shiftBase(dir) {
-  const next = base.value + 12 * dir
-  if (KB_SHIFTS.includes((next - 60) / 12) && next + KB_WINDOW_SIZE - 1 <= MAX_MIDI) {
-    base.value = next
-  }
-}
-const windowLabelText = computed(() => windowLabel(base.value))
 
 function onKeydown(e) {
   if (e.ctrlKey || e.metaKey || e.altKey) return
-  if (e.key === 'ArrowUp') {
-    e.preventDefault()
-    shiftBase(1)
-    return
-  }
-  if (e.key === 'ArrowDown') {
-    e.preventDefault()
-    shiftBase(-1)
-    return
-  }
   if (e.repeat) return
-  const midi = keyboardNoteForKey(e.key.toLowerCase(), base.value)
+  const midi = keyboardNoteForKey(e.key.toLowerCase())
   if (midi != null && midi >= MIN_MIDI && midi <= MAX_MIDI) {
     e.preventDefault()
     emitNote(midi)
   }
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown))
-onUnmounted(() => window.removeEventListener('keydown', onKeydown))
-
-defineExpose({ base, windowLabel: windowLabelText })
+onMounted(() => {
+  ro = new ResizeObserver((entries) => {
+    const w = entries[0] && entries[0].contentRect.width ? entries[0].contentRect.width : 0
+    wrapWidth.value = w
+  })
+  if (wrapRef.value) ro.observe(wrapRef.value)
+  window.addEventListener('keydown', onKeydown)
+})
+onUnmounted(() => {
+  if (ro) ro.disconnect()
+  window.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <style scoped>
 .pk-root { width: 100%; }
 .pk-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .pk-window { color: #606266; font-size: 13px; }
+.keyboard-wrap { padding: 8px 0; }
 .piano { position: relative; user-select: none; }
 .pk-key {
   position: absolute;
@@ -146,9 +143,10 @@ defineExpose({ base, windowLabel: windowLabelText })
   padding: 0;
   font-size: 10px;
   color: #606266;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 .pk-white {
-  width: 30px;
   height: 140px;
   background: #fff;
   top: 0;
@@ -158,7 +156,6 @@ defineExpose({ base, windowLabel: windowLabelText })
   padding-bottom: 4px;
 }
 .pk-black {
-  width: 18px;
   height: 88px;
   background: #1f2329;
   color: #f0f2f5;

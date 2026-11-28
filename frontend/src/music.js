@@ -1,21 +1,17 @@
 // 音高编码与计算机键盘映射
 // pitch = { step:'C'|'D'|'E'|'F'|'G'|'A'|'B', alter:-2..2, octave:number }，C4=中央C
-// 音域 E2(MIDI 40) ~ C6(MIDI 84)
+// 音域 C4(MIDI 60) ~ C6(MIDI 84)
 //
-// 电脑键盘映射方案：
-//   默认窗口 C4–C6（25 个半音），可用 ↑/↓ 八度移位，窗口基音 = C4 + 12*shift（shift ∈ {-2,-1,0}）。
-//   三个窗口 C2–C4 / C3–C5 / C4–C6 的并集覆盖全音域 E2–C6；低于 E2 的按键自动忽略。
-//   白键行（15 个白键，从窗口最低 C 开始）：
+// 电脑键盘映射方案（固定窗口 C4–C6，无八度移位）：
+//   白键行（15 个白键，从 C4 起）：
 //     A S D F G H J K L ; ' Z X C V
-//     C D E F G A B C D E F G A B C
+//     C4 D4 E4 F4 G4 A4 B4 C5 D5 E5 F5 G5 A5 B5 C6
 //   黑键行（10 个黑键）：
 //     W E R T Y U I O P [
-//     C# D# F# G# A# C# D# F# G# A#
-export const MIN_MIDI = 40 // E2
+//     C#4 D#4 F#4 G#4 A#4 C#5 D#5 F#5 G#5 A#5
+export const MIN_MIDI = 60 // C4
 export const MAX_MIDI = 84 // C6
 export const KB_BASE_DEFAULT = 60 // C4
-export const KB_WINDOW_SIZE = 25 // 窗口覆盖 base .. base+24
-export const KB_SHIFTS = [-2, -1, 0]
 
 const STEP_SEMITONE = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }
 const SHARP_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
@@ -44,6 +40,11 @@ export function midiToPitchName(midi, flat = false) {
 export function pitchName(p) {
   const suffix = p.alter === 1 ? '#' : p.alter === -1 ? 'b' : p.alter === 2 ? '##' : p.alter === -2 ? 'bb' : ''
   return p.step + suffix + p.octave
+}
+// 音名不带八度，如 {step:'F',alter:1} -> 'F#'
+export function pitchClassLabel(p) {
+  const suffix = p.alter === 1 ? '#' : p.alter === -1 ? 'b' : p.alter === 2 ? '##' : p.alter === -2 ? 'bb' : ''
+  return p.step + suffix
 }
 export function pitchEquals(a, b) {
   return !!a && !!b && a.step === b.step && a.alter === b.alter && a.octave === b.octave
@@ -86,13 +87,10 @@ export const KB_BLACK = [
   { key: 'i', offset: 15 }, { key: 'o', offset: 18 }, { key: 'p', offset: 20 },
   { key: '[', offset: 22 },
 ]
-export function keyboardNoteForKey(key, base) {
+export function keyboardNoteForKey(key, base = KB_BASE_DEFAULT) {
   const w = KB_WHITE.find((k) => k.key === key)
   if (w) return base + w.offset
   const b = KB_BLACK.find((k) => k.key === key)
   if (b) return base + b.offset
   return null
-}
-export function windowLabel(base) {
-  return midiToPitchName(base) + '–' + midiToPitchName(base + KB_WINDOW_SIZE - 1)
 }

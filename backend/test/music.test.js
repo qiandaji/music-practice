@@ -120,10 +120,10 @@ test('sight 所有 13 个主音 x 2 调式可生成且合法', () => {
   }
 });
 
-test('judgeStaff：恰好 1 个音符且 step/alter/octave 全等', () => {
+test('judgeStaff：恰好 1 个音符且 step/alter 全等（八度不限）', () => {
   const pitch = { step: 'C', alter: 1, octave: 4 };
   assert.equal(judgeStaff(pitch, [pitch]), true);
-  assert.equal(judgeStaff(pitch, [{ ...pitch, octave: 5 }]), false);
+  assert.equal(judgeStaff(pitch, [{ ...pitch, octave: 5 }]), true);
   assert.equal(judgeStaff(pitch, [{ step: 'D', alter: -1, octave: 4 }]), false);
   assert.equal(judgeStaff(pitch, [pitch, pitch]), false);
   assert.equal(judgeStaff(pitch, []), false);
@@ -165,4 +165,12 @@ test('judgeSight：按位置逐个比较，返回正确数', () => {
   ]), 1);
   assert.equal(judgeSight(notes, null), 0);
   assert.equal(judgeSight(notes, notes.slice(0, 2)), 2);
+  assert.equal(judgeSight(
+    [{ step: 'A', alter: 0, octave: 4 }],
+    [{ step: 'A', alter: 0, octave: 5 }],
+  ), 1);
+  assert.equal(judgeSight(
+    [{ step: 'A', alter: 0, octave: 4 }],
+    [{ step: 'C', alter: 0, octave: 5 }],
+  ), 0);
 });
