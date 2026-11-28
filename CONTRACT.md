@@ -36,7 +36,8 @@ exercises(id INTEGER PK, user_id INTEGER NOT NULL REFERENCES users(id), mode TEX
 ### 认证
 POST /api/auth/register {username, password, inviteCode}
   201 {user:{id,username}}；错误码：USERNAME_TAKEN / WEAK_PASSWORD(密码<6位) / INVALID_INVITE / INVITE_EXPIRED / INVITE_EXHAUSTED
-  username 2–24 字符。成功时邀请码 used_count+1，并自动登录（发 mp_session cookie）。
+  username 2–24 字符。成功时邀请码 used_count+1，并自动登录（发 mp_session cookie）；
+  used_count+1 后若 >= max_uses，同一事务内物理删除该邀请码（自动清除已用尽的码）。
 POST /api/auth/login {username, password}
   200 {user:{id,username}} 并 set cookie；401 INVALID_CREDENTIALS
 POST /api/auth/logout -> 200 {ok:true}，清 cookie
@@ -45,10 +46,13 @@ GET /api/auth/me -> 200 {user:{id,username}}；401 UNAUTHORIZED
 ### 管理员（requireAdmin 中间件，校验 mp_admin cookie）
 POST /api/admin/login {password} -> 200 {ok:true} 并 set cookie；401 INVALID_CREDENTIALS
 POST /api/admin/logout -> 200 {ok:true}
-GET /api/admin/invite-codes -> 200 {codes:[{id,code,maxUses,usedCount,expiresAt,createdAt}]}（createdAt 倒序）
+GET /api/admin/invite-codes -> 200 {codes:[{id,code,maxUses,usedCount,expiresAt,createdAt}]}（createdAt 倒序）；返回前自动物理删除 used_count>=max_uses 或已过期（expires_at<=now）的码
 POST /api/admin/invite-codes {maxUses, expiresAt} -> 201 {code:{id,code,maxUses,usedCount:0,expiresAt,createdAt}}
   maxUses 整数 1..10000；expiresAt 为毫秒时间戳或 null（永不过期）。
 DELETE /api/admin/invite-codes/:id -> 200 {ok:true}（物理删除）
+DELETE /api/admin/users/:userId -> 200 {ok:true}（物理删除该用户及其全部练习记录）；404 USER_NOT_FOUND
+DELETE /api/admin/users/:userId/exercises -> 200 {ok:true, deleted:N}（清除该用户统计，保留账号）；404 USER_NOT_FOUND
+DELETE /api/admin/stats -> 200 {ok:true, deleted:N}（清空全部用户统计）
 GET /api/admin/stats -> 200 {users:[{id,username,createdAt,totalDurationMs,totalNotes,correctNotes,accuracy,byMode:{staff:{totalNotes,correctNotes,accuracy,durationMs}|null,chord:{...}|null}}]}
   仅统计已完成练习；accuracy = correctNotes/totalNotes（0~1，无数据为 null）；byMode 中无该模式数据为 null。
 GET /api/admin/stats/:userId -> 200 {user:{id,username},exercises:[{id,mode,settings,totalNotes,correctNotes,durationMs,createdAt}]}（最近 200 条，倒序）
@@ -85,7 +89,7 @@ GET /api/health -> 200 {ok:true}（无需登录）
 
 
 ## 8. 前端要求（frontend 子代理范围）
-- 视图：注册（用户名+密码+邀请码）、登录、首页（选练习模式：五线谱/功能谱）、五线谱练习、功能谱练习、管理员（密码登录；邀请码管理：列表/生成/删除；用户统计：总表+单用户明细）。
+- 视图：注册（用户名+密码+邀请码）、登录、首页（选练习模式：五线谱/功能谱）、五线谱练习、功能谱练习、管理员（密码登录；邀请码管理：列表/生成/删除；用户统计：总表+单用户明细+行内「清除统计」「删除用户」+表头「清空全部统计」，全部带确认弹窗）。
 - PianoKeyboard.vue：屏幕钢琴键固定 C4–C6 两个八度（白键+黑键，宽度自适应容器，移动端无需横向滚动）；电脑键盘映射固定 C4–C6 窗口（无八度移位，映射方案自定并在 README 说明）；按键有 Web Audio 合成音（短包络振荡器，无外部音频资源）；选中/正确/错误视觉状态。
 - StaffDisplay.vue：用 vexflow 渲染；单音题显示对应单谱表（treble/bass），当前待弹音高亮。
 - 练习流程：设置→开始→逐题作答（即时反馈，错题显示正确答案）→提交 complete→显示本次汇总（正确数/总数/准确率/用时）。五线谱练习提交答案后立即播放该题实际音高（Web Audio 合成音），约 1.2 秒后自动切到下一题（最后一题自动完成）。

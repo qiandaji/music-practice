@@ -54,6 +54,10 @@
 
         <el-tab-pane label="用户统计" name="users">
           <el-card>
+            <div class="row-between" style="margin-bottom:8px">
+              <b>用户统计</b>
+              <el-button size="small" type="danger" plain @click="clearAllStats">清空全部统计</el-button>
+            </div>
             <el-table :data="users" border @row-click="openUser">
               <el-table-column prop="id" label="ID" width="70" />
               <el-table-column prop="username" label="用户名" min-width="120" />
@@ -73,6 +77,12 @@
               </el-table-column>
               <el-table-column label="功能谱" width="100">
                 <template #default="{ row }">{{ modeCell(row.byMode?.chord) }}</template>
+              </el-table-column>
+              <el-table-column label="操作" width="180">
+                <template #default="{ row }">
+                  <el-button size="small" @click.stop="clearUserExercises(row)">清除统计</el-button>
+                  <el-button size="small" type="danger" @click.stop="deleteUser(row)">删除用户</el-button>
+                </template>
               </el-table-column>
             </el-table>
             <p class="hint" style="margin-top:8px">点击行查看该用户练习明细。</p>
@@ -214,6 +224,48 @@ async function deleteCode(row) {
     await api.adminDeleteInviteCode(row.id)
     ElMessage.success('已删除')
     await loadInvites()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+async function clearAllStats() {
+  try {
+    await ElMessageBox.confirm('确定清空全部用户的练习统计吗？该操作会清除所有练习记录且不可恢复。', '清空全部统计', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    const data = await api.adminClearAllStats()
+    ElMessage.success('已清空全部统计（删除 ' + (data.deleted ?? 0) + ' 条记录）')
+    await loadUsers()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+async function clearUserExercises(row) {
+  try {
+    await ElMessageBox.confirm('确定清除用户 ' + row.username + ' 的练习统计吗？该操作会清除其全部练习记录。', '清除统计', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    const data = await api.adminClearUserExercises(row.id)
+    ElMessage.success('已清除 ' + row.username + ' 的统计（删除 ' + (data.deleted ?? 0) + ' 条记录）')
+    await loadUsers()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+async function deleteUser(row) {
+  try {
+    await ElMessageBox.confirm('确定删除用户 ' + row.username + ' 吗？该操作会同时删除其全部练习记录，且不可恢复。', '删除用户', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await api.adminDeleteUser(row.id)
+    ElMessage.success('已删除用户 ' + row.username)
+    await loadUsers()
   } catch (e) {
     ElMessage.error(e.message)
   }

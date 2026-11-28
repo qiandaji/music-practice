@@ -135,3 +135,130 @@ test('API 全链路冒烟', async (t) => {
   const meAfter = await fetch(base + '/api/auth/me', { headers: { cookie: user.header() } });
   assert.equal(meAfter.status, 401);
 });
+test('管理删除与邀请码自动清理', async (t) => {
+  const server = app.listen(0);
+  await new Promise(r => server.once('listening', r));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const admin = jar();
+  t.after(() => server.close());
+
+  const adminLogin = await fetch(base + '/api/admin/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ password: 'admin123' }),
+  });
+  admin.set(adminLogin);
+  assert.equal(adminLogin.status, 200);
+
+  const adminJson = async (url, method = 'GET') => {
+    const r = await fetch(base + url, { method, headers: { cookie: admin.header() } });
+    return { status: r.status, body: await r.json() };
+  };
+  const adminPost = (url, body) => fetch(base + url, {
+    method: 'POST', headers: { 'content-type': 'application/json', cookie: admin.header() },
+    body: JSON.stringify(body),
+  }).then(async r => ({ status: r.status, body: await r.json() }));
+  const register = async (username, inviteCode) => {
+    const j = jar();
+    const r = await fetch(base + '/api/auth/register', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username, password: 'secret1', inviteCode }),
+    });
+    j.set(r);
+    return { status: r.status, body: await r.json(), jar: j };
+  };
+  const userPost = async (jarObj, url, body) => {
+    const r = await fetch(base + url, {
+      method: 'POST', headers: { 'content-type': 'application/json', cookie: jarObj.header() },
+      body: JSON.stringify(body),
+    });
+    return { status: r.status, body: await r.json() };
+  };
+
+  const c1 = await adminPost('/api/admin/invite-codes', { maxUses: 1, expiresAt: null });
+  assert.equal(c1.status, 201);
+  const code1 = c1.body.code.code;
+  const bob = await register('bob', code1);
+  assert.equal(bob.status, 201);
+  const bob2 = await register('bob2', code1);
+  assert.equal(bob2.status, 400);
+  assert.equal(bob2.body.error.code, 'INVALID_INVITE');
+
+  const cExp = await adminPost('/api/admin/invite-codes', { maxUses: 5, expiresAt: Date.now() - 1000 });
+  assert.equal(cExp.status, 201);
+  const codeExp = cExp.body.code.code;
+
+  const c2 = await adminPost('/api/admin/invite-codes', { maxUses: 2, expiresAt: null });
+  assert.equal(c2.status, 201);
+  const code2 = c2.body.code.code;
+  const carol = await register('carol', code2);
+  assert.equal(carol.status, 201);
+  const dave = await register('dave', code2);
+  assert.equal(dave.status, 201);
+  const eve = await register('eve', code2);
+  assert.equal(eve.status, 400);
+  assert.equal(eve.body.error.code, 'INVALID_INVITE');
+
+  const list = await adminJson('/api/admin/invite-codes');
+  assert.equal(list.status, 200);
+  const codes = list.body.codes.map(c => c.code);
+  assert.ok(!codes.includes(code1), 'maxUses=1 码应已删除');
+  assert.ok(!codes.includes(code2), 'maxUses=2 码应已删除');
+  assert.ok(!codes.includes(codeExp), '过期码应已删除');
+
+  const cs = await userPost(carol.jar, '/api/exercises', { mode: 'staff', settings: { count: 5 } });
+  assert.equal(cs.status, 201);
+  const csAnswers = cs.body.questions.map(q => ({ id: q.id, notes: q.answer.notes }));
+  const csDone = await userPost(carol.jar, '/api/exercises/complete', { token: cs.body.token, answers: csAnswers, durationMs: 999 });
+  assert.equal(csDone.status, 201);
+
+  const ds = await userPost(dave.jar, '/api/exercises', { mode: 'chord', settings: { count: 6 } });
+  assert.equal(ds.status, 201);
+  const dsAnswers = ds.body.questions.map(q => ({ id: q.id, notes: q.answer.pitchClasses.map(pc => ({ ...pc, octave: 4 })) }));
+  const dsDone = await userPost(dave.jar, '/api/exercises/complete', { token: ds.body.token, answers: dsAnswers, durationMs: 999 });
+  assert.equal(dsDone.status, 201);
+
+  let stats = await adminJson('/api/admin/stats');
+  const find = (name) => stats.body.users.find(u => u.username === name);
+  assert.ok(find('carol'));
+  assert.ok(find('dave'));
+  assert.equal(find('carol').totalNotes, 5);
+  assert.equal(find('dave').totalNotes, 6);
+
+  const carolId = carol.body.user.id;
+  const delUser = await adminJson('/api/admin/users/' + carolId, 'DELETE');
+  assert.equal(delUser.status, 200);
+  assert.deepEqual(delUser.body, { ok: true });
+  stats = await adminJson('/api/admin/stats');
+  assert.ok(!stats.body.users.some(u => u.username === 'carol'));
+  const carolDetail = await adminJson('/api/admin/stats/' + carolId);
+  assert.equal(carolDetail.status, 404);
+
+  const delMissing = await adminJson('/api/admin/users/999999', 'DELETE');
+  assert.equal(delMissing.status, 404);
+  assert.equal(delMissing.body.error.code, 'USER_NOT_FOUND');
+
+  const daveId = dave.body.user.id;
+  const delDaveEx = await adminJson('/api/admin/users/' + daveId + '/exercises', 'DELETE');
+  assert.equal(delDaveEx.status, 200);
+  assert.equal(delDaveEx.body.deleted, 1);
+  stats = await adminJson('/api/admin/stats');
+  const daveStat = stats.body.users.find(u => u.username === 'dave');
+  assert.ok(daveStat);
+  assert.equal(daveStat.totalNotes, 0);
+  assert.equal(daveStat.accuracy, null);
+  assert.equal(daveStat.byMode.staff, null);
+  assert.equal(daveStat.byMode.chord, null);
+  const daveDetail = await adminJson('/api/admin/stats/' + daveId);
+  assert.equal(daveDetail.status, 200);
+  assert.deepEqual(daveDetail.body.exercises, []);
+
+  const clearAll = await adminJson('/api/admin/stats', 'DELETE');
+  assert.equal(clearAll.status, 200);
+  assert.ok(Number.isInteger(clearAll.body.deleted) && clearAll.body.deleted >= 0);
+  stats = await adminJson('/api/admin/stats');
+  for (const u of stats.body.users) {
+    assert.equal(u.totalNotes, 0);
+    assert.equal(u.accuracy, null);
+  }
+});
+

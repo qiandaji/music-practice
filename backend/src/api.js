@@ -96,6 +96,9 @@ api.post('/auth/register', (req, res) => {
       db.exec('ROLLBACK');
       return fail(res, 400, 'INVITE_EXHAUSTED', '邀请码已用完');
     }
+    if (inv.used_count + 1 >= inv.max_uses) {
+      db.prepare('DELETE FROM invite_codes WHERE id = ?').run(inv.id);
+    }
     db.exec('COMMIT');
   } catch (e) {
     try { db.exec('ROLLBACK'); } catch {}
@@ -150,6 +153,7 @@ function generateInviteCode() {
 }
 
 api.get('/admin/invite-codes', auth.requireAdmin, (req, res) => {
+  db.prepare('DELETE FROM invite_codes WHERE used_count >= max_uses OR (expires_at IS NOT NULL AND expires_at <= ?)').run(Date.now());
   const rows = db.prepare('SELECT * FROM invite_codes ORDER BY created_at DESC, id DESC').all();
   res.json({ codes: rows.map(inviteToJson) });
 });
@@ -228,6 +232,40 @@ api.get('/admin/stats/:userId', auth.requireAdmin, (req, res) => {
       createdAt: r.created_at,
     })),
   });
+});
+
+api.delete('/admin/stats', auth.requireAdmin, (req, res) => {
+  const r = db.prepare('DELETE FROM exercises').run();
+  res.json({ ok: true, deleted: Number(r.changes) });
+});
+
+api.delete('/admin/users/:userId/exercises', auth.requireAdmin, (req, res) => {
+  const id = Number(req.params.userId);
+  if (!Number.isInteger(id)) return fail(res, 404, 'USER_NOT_FOUND', '用户不存在');
+  const u = db.prepare('SELECT id FROM users WHERE id = ?').get(id);
+  if (!u) return fail(res, 404, 'USER_NOT_FOUND', '用户不存在');
+  const r = db.prepare('DELETE FROM exercises WHERE user_id = ?').run(id);
+  res.json({ ok: true, deleted: Number(r.changes) });
+});
+
+api.delete('/admin/users/:userId', auth.requireAdmin, (req, res) => {
+  const id = Number(req.params.userId);
+  if (!Number.isInteger(id)) return fail(res, 404, 'USER_NOT_FOUND', '用户不存在');
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const u = db.prepare('SELECT id FROM users WHERE id = ?').get(id);
+    if (!u) {
+      db.exec('ROLLBACK');
+      return fail(res, 404, 'USER_NOT_FOUND', '用户不存在');
+    }
+    db.prepare('DELETE FROM exercises WHERE user_id = ?').run(id);
+    db.prepare('DELETE FROM users WHERE id = ?').run(id);
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw e;
+  }
+  res.json({ ok: true });
 });
 
 api.post('/exercises', auth.requireUser, (req, res) => {

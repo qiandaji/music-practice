@@ -53,6 +53,9 @@ export const api = {
   adminDeleteInviteCode: (id) => request('/api/admin/invite-codes/' + id, { method: 'DELETE' }),
   adminStats: () => request('/api/admin/stats'),
   adminUserExercises: (userId) => request('/api/admin/stats/' + userId),
+  adminDeleteUser: (id) => request('/api/admin/users/' + id, { method: 'DELETE' }),
+  adminClearUserExercises: (id) => request('/api/admin/users/' + id + '/exercises', { method: 'DELETE' }),
+  adminClearAllStats: () => request('/api/admin/stats', { method: 'DELETE' }),
   createExercise: (mode, settings) =>
     request('/api/exercises', { method: 'POST', body: { mode, settings } }),
   completeExercise: (token, answers, durationMs) =>
