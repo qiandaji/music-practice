@@ -72,11 +72,7 @@ export function chordTones(root, quality) {
     let diff = (naturalPc - LETTER_PC[letter] + 12) % 12;
     if (diff > 6) diff -= 12;
     const alter = root.alter + diff + alt;
-    if (alter > 1 || alter < -1) {
-      out.push({ ...PC_TABLE[mod12(LETTER_PC[letter] + alter)] });
-    } else {
-      out.push({ step: letter, alter });
-    }
+    out.push({ step: letter, alter });
   }
   return out;
 }

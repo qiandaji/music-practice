@@ -40,6 +40,23 @@ test('108 个和弦符号与 Real Book 语义', () => {
   assert.deepEqual(pcs('Bb', 'ø7'), [10, 1, 4, 8]);
 });
 
+test('和弦音按音程正确拼写（含重升/重降）', () => {
+  const tones = (r, suffix) => chordTones(CHORD_ROOTS.find(x => x.name === r), CHORD_QUALITIES.find(x => x.suffix === suffix));
+  assert.deepEqual(tones('Ab', 'ø7'), [
+    { step: 'A', alter: -1 }, { step: 'C', alter: -1 }, { step: 'E', alter: -2 }, { step: 'G', alter: -1 },
+  ]);
+  assert.deepEqual(tones('C', '°7'), [
+    { step: 'C', alter: 0 }, { step: 'E', alter: -1 }, { step: 'G', alter: -1 }, { step: 'B', alter: -2 },
+  ]);
+  assert.deepEqual(tones('Eb', '°7'), [
+    { step: 'E', alter: -1 }, { step: 'G', alter: -1 }, { step: 'B', alter: -2 }, { step: 'D', alter: -2 },
+  ]);
+  assert.deepEqual(tones('F#', '+'), [
+    { step: 'F', alter: 1 }, { step: 'A', alter: 1 }, { step: 'C', alter: 2 },
+  ]);
+  assert.deepEqual(tones('Ab', 'ø7').map(pitchToPc), [8, 11, 2, 6]);
+});
+
 test('staff 出题：范围、去重、谱号、数量', () => {
   for (const count of [5, 10, 20]) {
     const qs = generateStaffQuestions(count);

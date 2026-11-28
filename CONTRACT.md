@@ -107,9 +107,9 @@ GET /api/health -> 200 {ok:true}（无需登录）
   {quality: 大三'', 小三'm', 减三'°', 增三'+', 属七'7', 大七'△7', 小七'm7', 半减'ø7', 减七'°7'}，共 12×9=108 个。
 - 出题范围受 settings.qualities 过滤（如只选 ['7','△7'] 则仅属七/大七，根音仍 12 个随机）；qualities 为空或缺省 = 全部 9 种。
 - 和弦解析逻辑移植自 interval-chord-web/analysis.js（《Real Book》标记法，参考文件只读），
-  例如 C7 = {C,E,G,Bb}、Cø7 = {C,Eb,Gb,Bb}、C°7 = {C,Eb,Gb,A(理论 Bbb，实际按 A 处理)}。
+  例如 C7 = {C,E,G,Bb}、Cø7 = {C,Eb,Gb,Bb}、Abø7 = {Ab,Cb,Ebb,Gb}、C°7 = {C,Eb,Gb,Bbb}。
 - prompt {type:'chord', symbol:'C△7', nameZh:'C 大七'}。
-- answer {pitchClasses:[{step,alter},...]}（和弦组成音的音级集合）。
+- answer {pitchClasses:[{step,alter},...]}（和弦组成音的音级集合）。拼写按相对根音的音程正确推导：三度音取三度字母、五度音取五度字母、七度音取七度字母，alter 由实际半音数减自然音级求得，重升/重降如实保留（如 Ebb、Bbb、C##），不折叠成等音自然音名。
 - 判定：用户提交 notes（可为任意八度实际音高）映射为音级号（0–11，等音合并 Db==C#、Gb==F#）集合后，与 answer 集合完全相等（顺序无关、八度无关）。前端本地判定与后端一致，也必须按音级号合并等音。
 
 ### scale（音阶练习，上行+下行）
