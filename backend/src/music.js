@@ -82,19 +82,67 @@ export function randomPitch(rng = Math.random) {
   return midiToPitch(midi);
 }
 
-export function generateStaffQuestions(count, rng = Math.random) {
+const STAFF_RANGES = {
+  basic: { min: 59, max: 84 },
+  entry: { min: 53, max: 89 },
+};
+const ADVANCED_ROOT_MIN = 53;
+const ADVANCED_ROOT_MAX = 81;
+const TRIAD_QUALITIES = CHORD_QUALITIES.slice(0, 4);
+
+function pitchForMidi(step, alter, midi) {
+  let octave = Math.floor(midi / 12) - 1;
+  let p = { step, alter, octave };
+  while (pitchToMidi(p) < midi) p = { step, alter, octave: ++octave };
+  while (pitchToMidi(p) > midi) p = { step, alter, octave: --octave };
+  return p;
+}
+
+function randomPitchInRange(min, max, rng) {
+  const pc = Math.floor(rng() * 12);
+  const candidates = [];
+  for (let m = min; m <= max; m++) {
+    if (mod12(m) === pc) candidates.push(m);
+  }
+  const midi = candidates[Math.floor(rng() * candidates.length)];
+  return { pitch: midiToPitch(midi), midi };
+}
+
+export function generateStaffQuestions(count, difficulty = 'basic', rng = Math.random) {
   const seen = new Set();
   const questions = [];
   while (questions.length < count) {
-    const pitch = randomPitch(rng);
-    const midi = pitchToMidi(pitch);
-    if (seen.has(midi)) continue;
-    seen.add(midi);
-    questions.push({
-      id: questions.length,
-      prompt: { type: 'note', clef: midi >= 60 ? 'treble' : 'bass', pitch },
-      answer: { notes: [pitch] },
-    });
+    if (difficulty === 'advanced') {
+      const quality = TRIAD_QUALITIES[Math.floor(rng() * TRIAD_QUALITIES.length)];
+      const rootPc = Math.floor(rng() * 12);
+      const candidates = [];
+      for (let m = ADVANCED_ROOT_MIN; m <= ADVANCED_ROOT_MAX; m++) {
+        if (mod12(m) === rootPc) candidates.push(m);
+      }
+      const rootMidi = candidates[Math.floor(rng() * candidates.length)];
+      const key = rootPc + ':' + quality.suffix;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const rootPitch = midiToPitch(rootMidi);
+      const tones = chordTones(rootPitch, quality);
+      const midis = [rootMidi, rootMidi + quality.pcs[1], rootMidi + quality.pcs[2]];
+      const notes = tones.map((tone, i) => pitchForMidi(tone.step, tone.alter, midis[i]));
+      questions.push({
+        id: questions.length,
+        prompt: { type: 'chord', clef: rootMidi >= 60 ? 'treble' : 'bass', notes },
+        answer: { notes },
+      });
+    } else {
+      const range = STAFF_RANGES[difficulty] ?? STAFF_RANGES.basic;
+      const { pitch, midi } = randomPitchInRange(range.min, range.max, rng);
+      if (seen.has(midi)) continue;
+      seen.add(midi);
+      questions.push({
+        id: questions.length,
+        prompt: { type: 'note', clef: midi >= 60 ? 'treble' : 'bass', pitch },
+        answer: { notes: [pitch] },
+      });
+    }
   }
   return questions;
 }

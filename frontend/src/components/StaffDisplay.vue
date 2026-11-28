@@ -16,6 +16,7 @@ const props = defineProps({
   mode: { type: String, required: true }, // 'single' | 'melody'
   clef: { type: String, default: 'treble' },
   pitch: { type: Object, default: null },
+  notes: { type: Array, default: null },
   highlight: { type: Boolean, default: false },
   melody: { type: Object, default: null },
   currentIndex: { type: Number, default: -1 },
@@ -93,7 +94,9 @@ function drawStaveNotes(ctx, stave, notes, clef) {
 function renderSingle() {
   const el = singleRef.value
   clearEl(el)
-  if (!el || !props.pitch) return
+  if (!el) return
+  const pitches = props.notes && props.notes.length ? props.notes : props.pitch ? [props.pitch] : []
+  if (!pitches.length) return
   const renderer = new Renderer(el, Renderer.Backends.SVG)
   renderer.resize(280, 150)
   const ctx = renderer.getContext()
@@ -102,11 +105,13 @@ function renderSingle() {
   stave.setContext(ctx).draw()
   const note = new StaveNote({
     clef: props.clef,
-    keys: [pitchToVexKey(props.pitch, true)],
+    keys: pitches.map((p) => pitchToVexKey(p, true)),
     duration: 'q',
   })
-  const acc = vexAccidental(props.pitch)
-  if (acc) note.addModifier(new Accidental(acc), 0)
+  pitches.forEach((p, i) => {
+    const acc = vexAccidental(p)
+    if (acc) note.addModifier(new Accidental(acc), i)
+  })
   if (props.highlight) note.setStyle(HIGHLIGHT)
   Formatter.FormatAndDraw(ctx, stave, [note])
 }
@@ -172,7 +177,7 @@ onMounted(() => {
   })
 })
 watch(
-  () => [props.mode, props.clef, props.pitch, props.highlight, props.melody, props.currentIndex],
+  () => [props.mode, props.clef, props.pitch, props.notes, props.highlight, props.melody, props.currentIndex],
   () => nextTick(() => {
     if (props.mode === 'single') renderSingle()
     else renderMelody()

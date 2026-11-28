@@ -1,6 +1,6 @@
 import express from 'express';
 import crypto from 'node:crypto';
-import { db } from './db.js';
+import { db, metaSet } from './db.js';
 import * as auth from './auth.js';
 import * as music from './music.js';
 
@@ -130,6 +130,21 @@ api.get('/auth/me', auth.requireUser, (req, res) => {
   res.json({ user: { id: req.user.id, username: req.user.username } });
 });
 
+api.post('/auth/password', auth.requireUser, (req, res) => {
+  const { oldPassword, newPassword } = req.body ?? {};
+  const row = db.prepare('SELECT password_hash, salt FROM users WHERE id = ?').get(req.user.id);
+  if (!row || typeof oldPassword !== 'string' || !auth.verifyPassword(oldPassword, row.salt, row.password_hash)) {
+    return fail(res, 400, 'OLD_PASSWORD_WRONG', '原密码错误');
+  }
+  if (typeof newPassword !== 'string' || newPassword.length < 6) {
+    return fail(res, 400, 'WEAK_PASSWORD', '密码至少 6 位');
+  }
+  const salt = auth.newSalt();
+  const hash = auth.hashPassword(newPassword, salt);
+  db.prepare('UPDATE users SET password_hash = ?, salt = ? WHERE id = ?').run(hash, salt, req.user.id);
+  res.json({ ok: true });
+});
+
 api.post('/admin/login', (req, res) => {
   const { password } = req.body ?? {};
   if (typeof password !== 'string' || !auth.verifyAdminPassword(password)) {
@@ -141,6 +156,18 @@ api.post('/admin/login', (req, res) => {
 
 api.post('/admin/logout', (req, res) => {
   auth.clearAdminSession(res);
+  res.json({ ok: true });
+});
+
+api.post('/admin/password', auth.requireAdmin, (req, res) => {
+  const { oldPassword, newPassword } = req.body ?? {};
+  if (typeof oldPassword !== 'string' || !auth.verifyAdminPassword(oldPassword)) {
+    return fail(res, 400, 'OLD_PASSWORD_WRONG', '原密码错误');
+  }
+  if (typeof newPassword !== 'string' || newPassword.length < 6) {
+    return fail(res, 400, 'WEAK_PASSWORD', '密码至少 6 位');
+  }
+  metaSet('admin_password', newPassword);
   res.json({ ok: true });
 });
 
@@ -277,8 +304,17 @@ api.post('/exercises', auth.requireUser, (req, res) => {
     if (!Number.isInteger(count) || count < 5 || count > 20) {
       return fail(res, 400, 'BAD_SETTINGS', 'count 必须是 5–20 的整数');
     }
-    normalized = { count };
-    questions = mode === 'staff' ? music.generateStaffQuestions(count) : music.generateChordQuestions(count);
+    if (mode === 'staff') {
+      const difficulty = settings?.difficulty ?? 'basic';
+      if (!['basic', 'entry', 'advanced'].includes(difficulty)) {
+        return fail(res, 400, 'BAD_SETTINGS', 'difficulty 无效');
+      }
+      normalized = { count, difficulty };
+      questions = music.generateStaffQuestions(count, difficulty);
+    } else {
+      normalized = { count };
+      questions = music.generateChordQuestions(count);
+    }
   } else {
     return fail(res, 400, 'BAD_SETTINGS', '练习模式无效');
   }
@@ -314,7 +350,11 @@ api.post('/exercises/complete', auth.requireUser, (req, res) => {
     totalNotes++;
     const notes = byId.get(q.id);
     if (mode === 'staff') {
-      if (music.judgeStaff(q.answer.notes[0], notes)) correctNotes++;
+      if (q.prompt?.type === 'chord') {
+        if (music.judgeChord(q.answer.notes, notes)) correctNotes++;
+      } else if (music.judgeStaff(q.answer.notes[0], notes)) {
+        correctNotes++;
+      }
     } else if (music.judgeChord(q.answer.pitchClasses, notes)) {
       correctNotes++;
     }

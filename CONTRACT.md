@@ -28,7 +28,7 @@ exercises(id INTEGER PK, user_id INTEGER NOT NULL REFERENCES users(id), mode TEX
 - 密码哈希：crypto.scryptSync(password, salt, 64)，salt 每用户 16 字节随机，存 hex。
 - 会话：cookie 格式 base64url(JSON).HMAC-SHA256(secret, payload)。用户 cookie 名 mp_session，payload {uid, exp}，TTL 30 天；管理员 cookie 名 mp_admin，payload {exp}，TTL 12 小时。
 - 会话密钥：优先环境变量 SESSION_SECRET，否则首次启动随机生成并持久化到 meta 表。
-- 管理员密码：ADMIN_PASSWORD 环境变量；未设置则随机生成并打印日志（沿用 score-library 行为）。
+- 管理员密码：ADMIN_PASSWORD 环境变量；未设置则随机生成并打印日志（沿用 score-library 行为）。管理员修改密码后持久化到 meta 表 admin_password，此后 meta 优先于 ADMIN_PASSWORD 环境变量。
 - 邀请码：服务端生成，8 位，字符集 ABCDEFGHJKLMNPQRSTUVWXYZ23456789（无易混淆字符），大写。
 
 ## 6. API 全量（前缀 /api，JSON；错误统一 {error:{code,message}}，message 中文）
@@ -42,10 +42,14 @@ POST /api/auth/login {username, password}
   200 {user:{id,username}} 并 set cookie；401 INVALID_CREDENTIALS
 POST /api/auth/logout -> 200 {ok:true}，清 cookie
 GET /api/auth/me -> 200 {user:{id,username}}；401 UNAUTHORIZED
+POST /api/auth/password {oldPassword,newPassword}（requireUser）
+  200 {ok:true}；400 OLD_PASSWORD_WRONG(原密码错误) / 400 WEAK_PASSWORD(新密码<6位)
 
 ### 管理员（requireAdmin 中间件，校验 mp_admin cookie）
 POST /api/admin/login {password} -> 200 {ok:true} 并 set cookie；401 INVALID_CREDENTIALS
 POST /api/admin/logout -> 200 {ok:true}
+POST /api/admin/password {oldPassword,newPassword}（requireAdmin）
+  200 {ok:true}；400 OLD_PASSWORD_WRONG / 400 WEAK_PASSWORD；新密码写入 meta 表 admin_password 并立即生效
 GET /api/admin/invite-codes -> 200 {codes:[{id,code,maxUses,usedCount,expiresAt,createdAt}]}（createdAt 倒序）；返回前自动物理删除 used_count>=max_uses 或已过期（expires_at<=now）的码
 POST /api/admin/invite-codes {maxUses, expiresAt} -> 201 {code:{id,code,maxUses,usedCount:0,expiresAt,createdAt}}
   maxUses 整数 1..10000；expiresAt 为毫秒时间戳或 null（永不过期）。
@@ -62,7 +66,7 @@ POST /api/exercises {mode:'staff'|'chord', settings}
   201 {token, questions:[{id:0..n, prompt:{...}, answer:{...}}]}
   token = base64url(JSON{questions, exp:now+2h}).HMAC-SHA256(secret,payload)，服务端无状态校验，不落 pending 行。
   settings：
-    staff: {count: 5..20，默认10}
+    staff: {count: 5..20 默认10, difficulty: 'basic'|'entry'|'advanced' 默认 'basic'}
     chord: {count: 5..20，默认10}
   questions 形状见 §7。
 POST /api/exercises/complete {token, answers, durationMs}
@@ -73,10 +77,15 @@ POST /api/exercises/complete {token, answers, durationMs}
 GET /api/health -> 200 {ok:true}（无需登录）
 
 ## 7. 题目生成与判定
-### staff（单音识谱）
-- 从 E2–C6 全音域（12 半音等概率，自然音与升降音都出）随机抽 count 个不重复音。
-- prompt {type:'note', clef:'treble'|'bass', pitch:{step,alter,octave}}；clef 规则：pitch >= C4 用 treble，否则 bass。
-- answer {notes:[pitch]}（单元素）。判定：用户提交 notes 恰好 1 个且 step/alter 全等（只判音名，不判八度）。
+### staff（五线谱练习，含难度）
+- difficulty：
+  basic（基础）：单音，MIDI 59–84（B3–C6，上加二线与下加二线之间），12 半音等概率（含临时升降记号）。
+  entry（入门）：单音，MIDI 53–89（F3–F6，上加五线与下加五线之间），12 半音等概率（含临时升降记号）。
+  advanced（进阶）：三和弦（品质 大三/小三/减三/增三 等概率，根音 12 音级等概率，根音 MIDI 53–81 使原位和弦整体落在 53–89），含临时升降记号。
+- 单音题 prompt {type:'note', clef:'treble'|'bass', pitch}；clef 规则：pitch >= C4 用 treble，否则 bass。
+- 和弦题 prompt {type:'chord', clef:'treble'|'bass', notes:[pitch×3]}（根音位置叠置，clef 按最低音 pitch>=C4 用 treble 否则 bass）。
+- answer：单音 {notes:[pitch]}；和弦 {notes:[pitch×3]}。
+- 判定：单音=用户提交 notes 恰好 1 个且 step/alter 全等（只判音名，不判八度）；和弦=提交 notes 的音级号（0–11，等音合并）集合与 answer 完全相等（顺序无关、八度无关）。
 
 ### chord（功能和弦组成音）
 - 和弦集合（根音用固定拼写 C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B）：
@@ -93,7 +102,13 @@ GET /api/health -> 200 {ok:true}（无需登录）
 - PianoKeyboard.vue：屏幕钢琴键固定 C4–C6 两个八度（白键+黑键，宽度自适应容器，移动端无需横向滚动）；电脑键盘映射固定 C4–C6 窗口（无八度移位，映射方案自定并在 README 说明）；按键有 Web Audio 合成音（短包络振荡器，无外部音频资源）；选中/正确/错误视觉状态。
 - StaffDisplay.vue：用 vexflow 渲染；单音题显示对应单谱表（treble/bass），当前待弹音高亮。
 - 练习流程：设置→开始→逐题作答（即时反馈，错题显示正确答案）→提交 complete→显示本次汇总（正确数/总数/准确率/用时）。五线谱练习提交答案后立即播放该题实际音高（Web Audio 合成音），约 1.2 秒后自动切到下一题（最后一题自动完成）。
-- api.js 封装 §6 全部端点（fetch + credentials）；未登录跳转登录页；管理员入口页头常显（未登录也可直接进入管理员密码登录）。
+- api.js 封装 §6 全部端点（fetch + credentials）；未登录跳转登录页。
+- 页头：未登录仅显示「管理员」按钮（直达管理员密码登录）；普通用户登录后显示「首页/修改密码/退出登录」，不显示「管理员」；管理员登录后显示「退出登录」（管理员可在 AdminView 内修改密码）。
+- 登录页：「没有账号？去注册」改为仅「注册」；移除「管理员登录」按钮。登录/注册/管理员登录表单均 @submit.prevent（密码框回车触发登录，不得刷新页面）。
+- 修改密码：用户=页头「修改密码」弹窗（原密码/新密码/确认）→ POST /api/auth/password；管理员=AdminView 已登录工具栏「修改密码」弹窗 → POST /api/admin/password。成功后提示并清空表单。
+- 五线谱练习 setup：难度单选（基础/入门/进阶）选项只显示名称；选中后在下方显示该难度说明（基础=有临时升降记号，上加二线与下加二线之间，单音；入门=…上加五线与下加五线之间，单音；进阶=…上加五线与下加五线之间，和弦）。
+- StaffDisplay.vue 支持和弦题渲染（同谱表多音叠置 StaveNote，各音含临时升降记号）。
+- 和弦题键盘为多选（点击切换选中/取消，选中态可见），提交后逐键标正确/错误并在反馈中列出正确答案音名；单音题保持单选。提交后播放：单音 playNote(题面实际音高)，和弦 playChord(题面和弦各音实际音高)，随后约 1.2s 自动切下一题。
 - 构建产物 frontend/dist；npm run build 必须零错误。
 
 ## 9. 本地验证命令（无 Docker 环境，用 Node 24）

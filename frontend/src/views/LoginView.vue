@@ -2,7 +2,7 @@
   <div class="page auth-page">
     <el-card class="auth-card">
       <template #header><b>登录</b></template>
-      <el-form label-width="70px">
+      <el-form label-width="70px" @submit.prevent="submit">
         <el-form-item label="用户名">
           <el-input v-model="username" placeholder="2–24 字符" @keyup.enter="submit" />
         </el-form-item>
@@ -11,8 +11,7 @@
         </el-form-item>
         <div class="auth-actions">
           <el-button type="primary" :loading="loading" @click="submit">登录</el-button>
-          <el-button text type="primary" @click="go('register')">没有账号？去注册</el-button>
-          <el-button text type="primary" @click="go('admin')">管理员登录</el-button>
+          <el-button text type="primary" @click="go('register')">注册</el-button>
         </div>
       </el-form>
     </el-card>

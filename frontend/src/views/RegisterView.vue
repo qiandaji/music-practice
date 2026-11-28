@@ -2,7 +2,7 @@
   <div class="page auth-page">
     <el-card class="auth-card">
       <template #header><b>注册</b></template>
-      <el-form label-width="70px">
+      <el-form label-width="70px" @submit.prevent="submit">
         <el-form-item label="用户名">
           <el-input v-model="username" placeholder="2–24 字符" @keyup.enter="submit" />
         </el-form-item>

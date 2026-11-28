@@ -2,7 +2,7 @@
   <div class="page">
     <el-card v-if="!store.isAdmin">
       <template #header><b>管理员登录</b></template>
-      <el-form label-width="80px" style="max-width: 360px">
+      <el-form label-width="80px" style="max-width: 360px" @submit.prevent="login">
         <el-form-item label="管理员密码">
           <el-input v-model="adminPassword" type="password" show-password @keyup.enter="login" />
         </el-form-item>
@@ -13,6 +13,10 @@
     </el-card>
 
     <template v-else>
+      <div class="row-between" style="margin-bottom:8px">
+        <b>管理员后台</b>
+        <el-button size="small" type="primary" plain @click="openPwdDialog">修改密码</el-button>
+      </div>
       <el-tabs v-model="tab">
         <el-tab-pane label="邀请码管理" name="invites">
           <el-card>
@@ -111,6 +115,23 @@
           </el-dialog>
         </el-tab-pane>
       </el-tabs>
+      <el-dialog v-model="pwdDialog" title="修改管理员密码" width="400px">
+        <el-form label-width="90px" @submit.prevent="submitChangePwd">
+          <el-form-item label="原密码">
+            <el-input v-model="oldPwd" type="password" show-password />
+          </el-form-item>
+          <el-form-item label="新密码">
+            <el-input v-model="newPwd" type="password" show-password placeholder="至少 6 位" />
+          </el-form-item>
+          <el-form-item label="确认新密码">
+            <el-input v-model="confirmPwd" type="password" show-password @keyup.enter="submitChangePwd" />
+          </el-form-item>
+        </el-form>
+        <template #footer>
+          <el-button @click="pwdDialog = false">取消</el-button>
+          <el-button type="primary" :loading="pwdLoading" @click="submitChangePwd">确定</el-button>
+        </template>
+      </el-dialog>
     </template>
   </div>
 </template>
@@ -131,6 +152,42 @@ const expiresPicker = ref(null)
 const userDialog = ref(false)
 const detailUser = ref(null)
 const exercises = ref([])
+const pwdDialog = ref(false)
+const oldPwd = ref('')
+const newPwd = ref('')
+const confirmPwd = ref('')
+const pwdLoading = ref(false)
+
+function openPwdDialog() {
+  oldPwd.value = ''
+  newPwd.value = ''
+  confirmPwd.value = ''
+  pwdDialog.value = true
+}
+async function submitChangePwd() {
+  if (!oldPwd.value) {
+    ElMessage.warning('请输入原密码')
+    return
+  }
+  if (newPwd.value.length < 6) {
+    ElMessage.warning('新密码至少 6 位')
+    return
+  }
+  if (newPwd.value !== confirmPwd.value) {
+    ElMessage.warning('两次输入的新密码不一致')
+    return
+  }
+  pwdLoading.value = true
+  try {
+    await api.adminChangePassword(oldPwd.value, newPwd.value)
+    ElMessage.success('管理员密码已修改')
+    pwdDialog.value = false
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    pwdLoading.value = false
+  }
+}
 
 function fmtTime(ms) {
   if (!ms) return '永久'

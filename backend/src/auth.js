@@ -18,9 +18,9 @@ export function getSessionSecret() {
 }
 
 export function getAdminPassword() {
-  let p = config.adminPassword;
+  let p = metaGet('admin_password');
   if (!p) {
-    p = metaGet('admin_password');
+    p = config.adminPassword;
     if (!p) {
       p = crypto.randomBytes(9).toString('base64url');
       metaSet('admin_password', p);

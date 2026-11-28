@@ -45,8 +45,12 @@ export const api = {
     request('/api/auth/login', { method: 'POST', body: { username, password } }),
   logout: () => request('/api/auth/logout', { method: 'POST' }),
   me: () => request('/api/auth/me'),
+  changePassword: (oldPassword, newPassword) =>
+    request('/api/auth/password', { method: 'POST', body: { oldPassword, newPassword } }),
   adminLogin: (password) => request('/api/admin/login', { method: 'POST', body: { password } }),
   adminLogout: () => request('/api/admin/logout', { method: 'POST' }),
+  adminChangePassword: (oldPassword, newPassword) =>
+    request('/api/admin/password', { method: 'POST', body: { oldPassword, newPassword } }),
   adminInviteCodes: () => request('/api/admin/invite-codes'),
   adminCreateInviteCode: (maxUses, expiresAt) =>
     request('/api/admin/invite-codes', { method: 'POST', body: { maxUses, expiresAt } }),

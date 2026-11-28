@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pitchToMidi } from '../src/music.js';
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-test-'));
 process.env.DATA_DIR = dataDir;
@@ -261,4 +262,134 @@ test('管理删除与邀请码自动清理', async (t) => {
     assert.equal(u.accuracy, null);
   }
 });
+test('修改密码与 staff 难度', async (t) => {
+  const server = app.listen(0);
+  await new Promise(r => server.once('listening', r));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const admin = jar();
+  const user = jar();
+  t.after(() => server.close());
+
+  const adminLogin = await fetch(base + '/api/admin/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ password: 'admin123' }),
+  });
+  admin.set(adminLogin);
+  assert.equal(adminLogin.status, 200);
+
+  const inv = await fetch(base + '/api/admin/invite-codes', {
+    method: 'POST', headers: { 'content-type': 'application/json', cookie: admin.header() },
+    body: JSON.stringify({ maxUses: 5, expiresAt: null }),
+  });
+  const invBody = await inv.json();
+  assert.equal(inv.status, 201);
+
+  const reg = await fetch(base + '/api/auth/register', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'frank', password: 'secret1', inviteCode: invBody.code.code }),
+  });
+  user.set(reg);
+  const regBody = await reg.json();
+  assert.equal(reg.status, 201);
+
+  const post = (url, jarObj, body) => fetch(base + url, {
+    method: 'POST', headers: { 'content-type': 'application/json', cookie: jarObj.header() },
+    body: JSON.stringify(body),
+  }).then(async r => ({ status: r.status, body: await r.json() }));
+
+  const badOld = await post('/api/auth/password', user, { oldPassword: 'wrong', newPassword: 'secret2' });
+  assert.equal(badOld.status, 400);
+  assert.equal(badOld.body.error.code, 'OLD_PASSWORD_WRONG');
+  assert.equal(badOld.body.error.message, '原密码错误');
+
+  const weakNew = await post('/api/auth/password', user, { oldPassword: 'secret1', newPassword: '123' });
+  assert.equal(weakNew.status, 400);
+  assert.equal(weakNew.body.error.code, 'WEAK_PASSWORD');
+
+  const change = await post('/api/auth/password', user, { oldPassword: 'secret1', newPassword: 'secret2' });
+  assert.equal(change.status, 200);
+  assert.deepEqual(change.body, { ok: true });
+
+  const oldLogin = await fetch(base + '/api/auth/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'frank', password: 'secret1' }),
+  });
+  assert.equal(oldLogin.status, 401);
+  assert.equal((await oldLogin.json()).error.code, 'INVALID_CREDENTIALS');
+
+  const newLogin = await fetch(base + '/api/auth/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'frank', password: 'secret2' }),
+  });
+  assert.equal(newLogin.status, 200);
+
+  const adminBadOld = await post('/api/admin/password', admin, { oldPassword: 'wrong', newPassword: 'admin456' });
+  assert.equal(adminBadOld.status, 400);
+  assert.equal(adminBadOld.body.error.code, 'OLD_PASSWORD_WRONG');
+
+  const adminChange = await post('/api/admin/password', admin, { oldPassword: 'admin123', newPassword: 'admin456' });
+  assert.equal(adminChange.status, 200);
+
+  const adminOldLogin = await fetch(base + '/api/admin/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ password: 'admin123' }),
+  });
+  assert.equal(adminOldLogin.status, 401);
+
+  const adminNewLogin = await fetch(base + '/api/admin/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ password: 'admin456' }),
+  });
+  assert.equal(adminNewLogin.status, 200);
+
+  const postExercise = (settings) => post('/api/exercises', user, { mode: 'staff', settings });
+
+  const basic = await postExercise({ count: 5, difficulty: 'basic' });
+  assert.equal(basic.status, 201);
+  assert.equal(basic.body.questions.length, 5);
+  for (const q of basic.body.questions) {
+    assert.equal(q.prompt.type, 'note');
+    const m = pitchToMidi(q.prompt.pitch);
+    assert.ok(m >= 59 && m <= 84, 'basic 越界 ' + m);
+  }
+  const basicDone = await post('/api/exercises/complete', user, {
+    token: basic.body.token,
+    answers: basic.body.questions.map(q => ({ id: q.id, notes: q.answer.notes })),
+    durationMs: 111,
+  });
+  assert.equal(basicDone.status, 201);
+  assert.equal(basicDone.body.summary.correctNotes, 5);
+
+  const entry = await postExercise({ count: 5, difficulty: 'entry' });
+  assert.equal(entry.status, 201);
+  for (const q of entry.body.questions) {
+    assert.equal(q.prompt.type, 'note');
+    const m = pitchToMidi(q.prompt.pitch);
+    assert.ok(m >= 53 && m <= 89, 'entry 越界 ' + m);
+  }
+
+  const advanced = await postExercise({ count: 5, difficulty: 'advanced' });
+  assert.equal(advanced.status, 201);
+  for (const q of advanced.body.questions) {
+    assert.equal(q.prompt.type, 'chord');
+    assert.equal(q.prompt.notes.length, 3);
+    const mids = q.prompt.notes.map(pitchToMidi);
+    assert.ok(mids[0] >= 53 && mids[0] <= 81, 'advanced 根音越界');
+    assert.ok(mids[2] <= 89, 'advanced 最高音越界');
+    assert.deepEqual(q.answer.notes, q.prompt.notes);
+  }
+  const advancedDone = await post('/api/exercises/complete', user, {
+    token: advanced.body.token,
+    answers: advanced.body.questions.map(q => ({ id: q.id, notes: q.answer.notes })),
+    durationMs: 222,
+  });
+  assert.equal(advancedDone.status, 201);
+  assert.equal(advancedDone.body.summary.correctNotes, 5);
+
+  const invalid = await postExercise({ count: 5, difficulty: 'xxx' });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.body.error.code, 'BAD_SETTINGS');
+  assert.equal(invalid.body.error.message, 'difficulty 无效');
+});
+
 

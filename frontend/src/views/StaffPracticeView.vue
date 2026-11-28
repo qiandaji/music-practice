@@ -6,11 +6,18 @@
         <el-form-item label="题目数量">
           <el-input-number v-model="count" :min="5" :max="20" />
         </el-form-item>
+        <el-form-item label="难度">
+          <el-radio-group v-model="difficulty">
+            <el-radio value="basic">基础</el-radio>
+            <el-radio value="entry">入门</el-radio>
+            <el-radio value="advanced">进阶</el-radio>
+          </el-radio-group>
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" :loading="loading" @click="start">开始练习</el-button>
         </el-form-item>
       </el-form>
-      <p class="hint">随机单音谱面（高音/低音谱表），在键盘上选出对应的音；只判断音名，八度不限。</p>
+      <p class="hint">{{ difficultyHint }}</p>
     </el-card>
 
     <template v-else-if="phase === 'practicing'">
@@ -22,14 +29,16 @@
         <StaffDisplay
           mode="single"
           :clef="question.prompt.clef"
-          :pitch="question.prompt.pitch"
+          :pitch="question.prompt.type === 'note' ? question.prompt.pitch : null"
+          :notes="question.prompt.type === 'chord' ? question.prompt.notes : null"
           :highlight="!!feedback"
         />
       </el-card>
       <el-card>
         <PianoKeyboard :key-states="keyStates" :sound="false" @note="onNote" />
+        <p v-if="isChord" class="hint" style="margin-top:8px">和弦题：点击琴键可多选/取消，提交后逐键判定。</p>
         <div class="action-row">
-          <el-button v-if="!feedback" type="primary" :disabled="selectedMidi == null" @click="submitAnswer">提交答案</el-button>
+          <el-button v-if="!feedback" type="primary" :disabled="!canSubmit" @click="submitAnswer">提交答案</el-button>
           <el-button v-else type="primary" @click="nextQuestion">
             {{ idx + 1 < questions.length ? '下一题' : '完成练习' }}
           </el-button>
@@ -53,8 +62,8 @@ import { computed, ref } from 'vue'
 import { api } from '../api.js'
 import PianoKeyboard from '../components/PianoKeyboard.vue'
 import StaffDisplay from '../components/StaffDisplay.vue'
-import { pitchClassLabel, pitchClassKey, midiToPitch, pitchToMidi } from '../music.js'
-import { playNote } from '../audio.js'
+import { pitchClassLabel, pitchClassKey, pitchToPc, midiToPitch, pitchToMidi } from '../music.js'
+import { playNote, playChord } from '../audio.js'
 
 const phase = ref('setup')
 const count = ref(10)
@@ -63,6 +72,8 @@ const token = ref('')
 const questions = ref([])
 const idx = ref(0)
 const selectedMidi = ref(null)
+const selectedMidis = ref([])
+const difficulty = ref('basic')
 const keyStates = ref({})
 const feedback = ref(null)
 const answers = ref([])
@@ -77,6 +88,15 @@ function clearAdvance() {
 }
 
 const question = computed(() => questions.value[idx.value] || { prompt: {}, answer: { notes: [] } })
+const isChord = computed(() => question.value.prompt.type === 'chord')
+const canSubmit = computed(() =>
+  isChord.value ? selectedMidis.value.length > 0 : selectedMidi.value != null
+)
+const difficultyHint = computed(() => ({
+  basic: '有临时升降记号，上加二线与下加二线之间，单音。',
+  entry: '有临时升降记号，上加五线与下加五线之间，单音。',
+  advanced: '有临时升降记号，上加五线与下加五线之间，和弦。',
+}[difficulty.value] || ''))
 const accuracyText = computed(() =>
   summary.value ? (summary.value.accuracy * 100).toFixed(1) + '%' : ''
 )
@@ -90,13 +110,14 @@ async function start() {
   clearAdvance()
   loading.value = true
   try {
-    const data = await api.createExercise('staff', { count: count.value })
+    const data = await api.createExercise('staff', { count: count.value, difficulty: difficulty.value })
     token.value = data.token
     questions.value = data.questions
     idx.value = 0
     startTime.value = Date.now()
     answers.value = []
     selectedMidi.value = null
+    selectedMidis.value = []
     keyStates.value = {}
     feedback.value = null
     summary.value = null
@@ -109,33 +130,60 @@ async function start() {
 }
 function onNote(midi) {
   if (phase.value !== 'practicing' || feedback.value) return
-  selectedMidi.value = midi
-  keyStates.value = { [midi]: 'selected' }
+  if (isChord.value) {
+    const arr = selectedMidis.value
+    const i = arr.indexOf(midi)
+    if (i >= 0) arr.splice(i, 1)
+    else arr.push(midi)
+    keyStates.value = Object.fromEntries(arr.map((m) => [m, 'selected']))
+  } else {
+    selectedMidi.value = midi
+    keyStates.value = { [midi]: 'selected' }
+  }
 }
 function selectedPitchObject() {
   return midiToPitch(selectedMidi.value)
 }
 function submitAnswer() {
-  if (selectedMidi.value == null) {
-    ElMessage.warning('请先在键盘上选择一个音')
+  if (!canSubmit.value) {
+    ElMessage.warning(isChord.value ? '请至少选择一个音' : '请先在键盘上选择一个音')
     return
   }
   const q = question.value
-  const answerPitch = q.answer.notes[0]
-  const ok = pitchClassKey(midiToPitch(selectedMidi.value)) === pitchClassKey(answerPitch)
-  keyStates.value = { [selectedMidi.value]: ok ? 'correct' : 'wrong' }
-  feedback.value = {
-    ok,
-    message: ok ? '正确！' : '错误，正确答案是 ' + pitchClassLabel(answerPitch),
+  if (isChord.value) {
+    const expect = new Set(q.answer.notes.map(pitchToPc))
+    const selPitches = selectedMidis.value.map(midiToPitch)
+    const selPcs = selPitches.map(pitchToPc)
+    const states = {}
+    selectedMidis.value.forEach((m, i) => {
+      states[m] = expect.has(selPcs[i]) ? 'correct' : 'wrong'
+    })
+    keyStates.value = states
+    const ok = new Set(selPcs).size === q.answer.notes.length && selPcs.every((pc) => expect.has(pc))
+    feedback.value = {
+      ok,
+      message: ok ? '正确！' : '错误，正确答案是 ' + q.answer.notes.map(pitchClassLabel).join(' · '),
+    }
+    answers.value.push({ id: q.id, notes: selPitches })
+    playChord(q.answer.notes.map(pitchToMidi))
+  } else {
+    const answerPitch = q.answer.notes[0]
+    const ok = pitchClassKey(midiToPitch(selectedMidi.value)) === pitchClassKey(answerPitch)
+    keyStates.value = { [selectedMidi.value]: ok ? 'correct' : 'wrong' }
+    feedback.value = {
+      ok,
+      message: ok ? '正确！' : '错误，正确答案是 ' + pitchClassLabel(answerPitch),
+    }
+    answers.value.push({ id: q.id, notes: [selectedPitchObject()] })
+    playNote(pitchToMidi(answerPitch))
   }
-  answers.value.push({ id: q.id, notes: [selectedPitchObject()] })
-  playNote(pitchToMidi(answerPitch))
   advanceTimer = setTimeout(advance, 1200)
 }
 function advance() {
   if (idx.value + 1 < questions.value.length) {
     idx.value += 1
     selectedMidi.value = null
+    selectedMidis.value = []
     keyStates.value = {}
     feedback.value = null
   } else {
@@ -166,6 +214,7 @@ function again() {
   summary.value = null
   keyStates.value = {}
   selectedMidi.value = null
+  selectedMidis.value = []
 }
 </script>
 

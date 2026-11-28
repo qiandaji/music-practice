@@ -49,6 +49,41 @@ test('staff 出题：范围、去重、谱号、数量', () => {
   }
 });
 
+test('staff 难度：basic/entry 单音范围、advanced 原位三和弦', () => {
+  for (const [difficulty, min, max] of [['basic', 59, 84], ['entry', 53, 89]]) {
+    const qs = generateStaffQuestions(20, difficulty);
+    assert.equal(qs.length, 20);
+    const mids = qs.map(q => pitchToMidi(q.prompt.pitch));
+    assert.equal(new Set(mids).size, 20);
+    for (const q of qs) {
+      assert.equal(q.prompt.type, 'note');
+      const m = pitchToMidi(q.prompt.pitch);
+      assert.ok(m >= min && m <= max, difficulty + ' midi 越界 ' + m);
+      assert.equal(q.prompt.clef, m >= 60 ? 'treble' : 'bass');
+      assert.deepEqual(q.answer.notes, [q.prompt.pitch]);
+    }
+  }
+  const qs = generateStaffQuestions(20, 'advanced');
+  assert.equal(qs.length, 20);
+  const keys = new Set();
+  for (const q of qs) {
+    assert.equal(q.prompt.type, 'chord');
+    assert.equal(q.prompt.notes.length, 3);
+    assert.equal(q.answer.notes.length, 3);
+    const mids = q.prompt.notes.map(pitchToMidi);
+    assert.ok(mids[0] >= 53 && mids[0] <= 81, '根音越界 ' + mids[0]);
+    assert.ok(mids[2] <= 89, '最高音越界 ' + mids[2]);
+    assert.equal(q.prompt.clef, mids[0] >= 60 ? 'treble' : 'bass');
+    const pcs = q.answer.notes.map(pitchToPc);
+    const third = (pcs[1] - pcs[0] + 12) % 12;
+    const fifth = (pcs[2] - pcs[0] + 12) % 12;
+    assert.ok([3, 4].includes(third), '三音间隔 ' + third);
+    assert.ok([6, 7, 8].includes(fifth), '五音间隔 ' + fifth);
+    keys.add(pcs[0] + ':' + third + ':' + fifth);
+  }
+  assert.equal(keys.size, 20);
+});
+
 test('chord 出题：去重、答案 pitchClasses 合法', () => {
   for (const count of [5, 20]) {
     const qs = generateChordQuestions(count);
