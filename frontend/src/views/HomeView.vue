@@ -15,6 +15,11 @@
         <p class="hint">看和弦标记选组成音：C7、Cø7、C△7 ……</p>
         <el-button type="primary" @click="go('chord')">开始</el-button>
       </el-card>
+      <el-card class="mode-card">
+        <h3>🎵 音阶练习</h3>
+        <p class="hint">看题名按顺序弹出上行再下行，弹够音数自动判定</p>
+        <el-button type="primary" @click="go('scale')">开始</el-button>
+      </el-card>
     </div>
   </div>
 </template>

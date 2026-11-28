@@ -28,6 +28,8 @@ export const CHORD_QUALITIES = [
   { suffix: '°7', nameZh: '减七', pcs: [0, 3, 6, 9], tones: [[1, 0], [3, -1], [5, -1], [7, -2]] },
 ];
 
+export const SCALE_CATEGORIES = ['major', 'naturalMinor', 'harmonicMinor', 'melodicMinor', 'modes', 'pentatonic'];
+
 export function mod12(n) {
   return ((n % 12) + 12) % 12;
 }
@@ -86,16 +88,46 @@ const STAFF_RANGES = {
   basic: { min: 59, max: 84 },
   entry: { min: 53, max: 89 },
 };
-const ADVANCED_ROOT_MIN = 53;
-const ADVANCED_ROOT_MAX = 81;
-const TRIAD_QUALITIES = CHORD_QUALITIES.slice(0, 4);
+const ADV_SINGLE_MIN = 40;
+const ADV_SINGLE_MAX = 61;
+const ADV_DOUBLE_MIN = 40;
+const ADV_DOUBLE_MAX = 50;
 
-function pitchForMidi(step, alter, midi) {
-  let octave = Math.floor(midi / 12) - 1;
-  let p = { step, alter, octave };
-  while (pitchToMidi(p) < midi) p = { step, alter, octave: ++octave };
-  while (pitchToMidi(p) > midi) p = { step, alter, octave: --octave };
-  return p;
+const ADV_CHORDS_4 = [
+  { pcs: [0, 4, 7, 10] },
+  { pcs: [0, 4, 7, 11] },
+  { pcs: [0, 3, 7, 10] },
+  { pcs: [0, 3, 6, 10] },
+  { pcs: [0, 3, 6, 9] },
+];
+const ADV_CHORDS_5 = [
+  { pcs: [0, 4, 7, 10, 2] },
+  { pcs: [0, 4, 7, 11, 2] },
+  { pcs: [0, 3, 7, 10, 2] },
+];
+const ADV_CHORDS_6 = [
+  { pcs: [0, 4, 7, 10, 2, 5] },
+  { pcs: [0, 4, 7, 11, 2, 5] },
+  { pcs: [0, 3, 7, 10, 2, 5] },
+];
+const ADV_CHORDS_7 = [
+  { pcs: [0, 4, 7, 10, 2, 5, 9] },
+  { pcs: [0, 4, 7, 11, 2, 5, 9] },
+  { pcs: [0, 3, 7, 10, 2, 5, 9] },
+];
+const ADV_TABLES = { 4: ADV_CHORDS_4, 5: ADV_CHORDS_5, 6: ADV_CHORDS_6, 7: ADV_CHORDS_7 };
+const ADV_DOUBLE_FALLBACK = {
+  8: { li: 4, ui: 4, off: 4 },
+  9: { li: 2, ui: 2, off: 6 },
+  10: { li: 1, ui: 1, off: 6 },
+};
+
+function randomMidiForPc(min, max, pc, rng) {
+  const candidates = [];
+  for (let m = min; m <= max; m++) {
+    if (mod12(m) === pc) candidates.push(m);
+  }
+  return candidates[Math.floor(rng() * candidates.length)];
 }
 
 function randomPitchInRange(min, max, rng) {
@@ -108,28 +140,62 @@ function randomPitchInRange(min, max, rng) {
   return { pitch: midiToPitch(midi), midi };
 }
 
+function advancedSingleChord(n, rng) {
+  const table = ADV_TABLES[n][Math.floor(rng() * ADV_TABLES[n].length)];
+  const rootPc = Math.floor(rng() * 12);
+  const rootMidi = randomMidiForPc(ADV_SINGLE_MIN, ADV_SINGLE_MAX, rootPc, rng);
+  const pcs = [...table.pcs].sort((a, b) => a - b);
+  let midis = pcs.map(pc => rootMidi + pc);
+  if (midis[midis.length - 1] > RANGE.maxMidi) {
+    midis = midis.map(m => m - 12);
+    if (midis[0] < RANGE.minMidi) midis = midis.map(m => m + 12);
+  }
+  return { midis, key: n + ':' + table.pcs.join(',') + ':' + rootMidi };
+}
+
+function advancedDoubleChord(n, rng) {
+  const lowerTables = n === 8 ? ADV_CHORDS_4 : ADV_CHORDS_5;
+  const upperTables = n === 8 || n === 9 ? ADV_CHORDS_4 : ADV_CHORDS_5;
+  let li = 0;
+  let ui = 0;
+  let off = 4;
+  for (let tries = 0; tries < 200; tries++) {
+    li = Math.floor(rng() * lowerTables.length);
+    ui = Math.floor(rng() * upperTables.length);
+    off = 4 + Math.floor(rng() * 5);
+    const set = new Set();
+    for (const pc of lowerTables[li].pcs) set.add(mod12(pc));
+    for (const pc of upperTables[ui].pcs) set.add(mod12(pc + off));
+    if (set.size === n) break;
+    if (tries === 199) {
+      const fb = ADV_DOUBLE_FALLBACK[n];
+      li = fb.li;
+      ui = fb.ui;
+      off = fb.off;
+    }
+  }
+  const lowerRoot = ADV_DOUBLE_MIN + Math.floor(rng() * (ADV_DOUBLE_MAX - ADV_DOUBLE_MIN + 1));
+  const upperRoot = lowerRoot + off;
+  const midis = [];
+  for (const pc of lowerTables[li].pcs) midis.push(lowerRoot + pc);
+  for (const pc of upperTables[ui].pcs) midis.push(upperRoot + pc);
+  midis.sort((a, b) => a - b);
+  return { midis, key: n + ':' + midis.join(',') };
+}
+
 export function generateStaffQuestions(count, difficulty = 'basic', rng = Math.random) {
   const seen = new Set();
   const questions = [];
   while (questions.length < count) {
     if (difficulty === 'advanced') {
-      const quality = TRIAD_QUALITIES[Math.floor(rng() * TRIAD_QUALITIES.length)];
-      const rootPc = Math.floor(rng() * 12);
-      const candidates = [];
-      for (let m = ADVANCED_ROOT_MIN; m <= ADVANCED_ROOT_MAX; m++) {
-        if (mod12(m) === rootPc) candidates.push(m);
-      }
-      const rootMidi = candidates[Math.floor(rng() * candidates.length)];
-      const key = rootPc + ':' + quality.suffix;
+      const n = 4 + Math.floor(rng() * 7);
+      const { midis, key } = n <= 7 ? advancedSingleChord(n, rng) : advancedDoubleChord(n, rng);
       if (seen.has(key)) continue;
       seen.add(key);
-      const rootPitch = midiToPitch(rootMidi);
-      const tones = chordTones(rootPitch, quality);
-      const midis = [rootMidi, rootMidi + quality.pcs[1], rootMidi + quality.pcs[2]];
-      const notes = tones.map((tone, i) => pitchForMidi(tone.step, tone.alter, midis[i]));
+      const notes = midis.map(midiToPitch);
       questions.push({
         id: questions.length,
-        prompt: { type: 'chord', clef: rootMidi >= 60 ? 'treble' : 'bass', notes },
+        prompt: { type: 'chord', notes },
         answer: { notes },
       });
     } else {
@@ -147,25 +213,97 @@ export function generateStaffQuestions(count, difficulty = 'basic', rng = Math.r
   return questions;
 }
 
-export function generateChordQuestions(count, rng = Math.random) {
-  const all = [];
-  for (const root of CHORD_ROOTS) {
-    for (const quality of CHORD_QUALITIES) all.push({ root, quality });
-  }
-  const used = new Set();
+function sampleItems(count, all, rng, makeQuestion) {
+  if (all.length === 0) return [];
   const questions = [];
-  while (questions.length < count) {
-    const idx = Math.floor(rng() * all.length);
-    if (used.has(idx)) continue;
-    used.add(idx);
-    const { root, quality } = all[idx];
-    questions.push({
-      id: questions.length,
-      prompt: { type: 'chord', symbol: chordSymbolFor(root, quality), nameZh: chordNameZh(root, quality) },
-      answer: { pitchClasses: chordTones(root, quality) },
-    });
+  if (all.length >= count) {
+    const used = new Set();
+    while (questions.length < count) {
+      const idx = Math.floor(rng() * all.length);
+      if (used.has(idx)) continue;
+      used.add(idx);
+      questions.push(makeQuestion(all[idx], questions.length));
+    }
+  } else {
+    const order = [...all];
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    for (let i = 0; i < count; i++) {
+      questions.push(makeQuestion(order[i % order.length], i));
+    }
   }
   return questions;
+}
+
+export function generateChordQuestions(count, qualities = null, rng = Math.random) {
+  let available = CHORD_QUALITIES;
+  if (qualities != null) {
+    const set = new Set(qualities);
+    available = CHORD_QUALITIES.filter(q => set.has(q.suffix));
+  }
+  const all = [];
+  for (const root of CHORD_ROOTS) {
+    for (const quality of available) all.push({ root, quality });
+  }
+  return sampleItems(count, all, rng, ({ root, quality }, id) => ({
+    id,
+    prompt: { type: 'chord', symbol: chordSymbolFor(root, quality), nameZh: chordNameZh(root, quality) },
+    answer: { pitchClasses: chordTones(root, quality) },
+  }));
+}
+
+const SCALE_NAMED = {
+  major: { name: '自然大调', seq: [0, 2, 4, 5, 7, 9, 11, 0, 11, 9, 7, 5, 4, 2, 0] },
+  naturalMinor: { name: '自然小调', seq: [0, 2, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 2, 0] },
+  harmonicMinor: { name: '和声小调', seq: [0, 2, 3, 5, 7, 8, 11, 0, 11, 8, 7, 5, 3, 2, 0] },
+  melodicMinor: { name: '旋律小调', seq: [0, 2, 3, 5, 7, 9, 11, 0, 10, 8, 7, 5, 3, 2, 0] },
+};
+const SCALE_MODES = [
+  { name: '爱奥尼亚调式', seq: [0, 2, 4, 5, 7, 9, 11, 0, 11, 9, 7, 5, 4, 2, 0] },
+  { name: '多利亚调式', seq: [0, 2, 3, 5, 7, 9, 10, 0, 10, 9, 7, 5, 3, 2, 0] },
+  { name: '弗里几亚调式', seq: [0, 1, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 1, 0] },
+  { name: '利底亚调式', seq: [0, 2, 4, 6, 7, 9, 11, 0, 11, 9, 7, 6, 4, 2, 0] },
+  { name: '混合利底亚调式', seq: [0, 2, 4, 5, 7, 9, 10, 0, 10, 9, 7, 5, 4, 2, 0] },
+  { name: '伊奥利亚调式', seq: [0, 2, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 2, 0] },
+  { name: '洛克里亚调式', seq: [0, 1, 3, 5, 6, 8, 10, 0, 10, 8, 6, 5, 3, 1, 0] },
+];
+const SCALE_PENTATONICS = [
+  { name: '五声音阶(大调)', seq: [0, 2, 4, 7, 9, 0, 9, 7, 4, 2, 0] },
+  { name: '五声音阶(小调)', seq: [0, 3, 5, 7, 10, 0, 10, 7, 5, 3, 0] },
+];
+
+function scaleItems(categories) {
+  const items = [];
+  for (const cat of categories) {
+    if (cat === 'modes') {
+      for (const m of SCALE_MODES) items.push({ cat, name: m.name, seq: m.seq });
+    } else if (cat === 'pentatonic') {
+      for (const m of SCALE_PENTATONICS) items.push({ cat, name: m.name, seq: m.seq });
+    } else {
+      items.push({ cat, name: SCALE_NAMED[cat].name, seq: SCALE_NAMED[cat].seq });
+    }
+  }
+  return items;
+}
+
+export function generateScaleQuestions(count, categories = null, rng = Math.random) {
+  const cats = categories == null ? SCALE_CATEGORIES : categories;
+  const items = scaleItems(cats);
+  const all = [];
+  for (const root of CHORD_ROOTS) {
+    for (const item of items) all.push({ root, item });
+  }
+  return sampleItems(count, all, rng, ({ root, item }, id) => {
+    const rootPc = mod12(LETTER_PC[root.step] + root.alter);
+    const notes = item.seq.map(pc => ({ ...PC_TABLE[mod12(rootPc + pc)], octave: 4 }));
+    return {
+      id,
+      prompt: { type: 'scale', name: root.name + ' ' + item.name },
+      answer: { notes },
+    };
+  });
 }
 
 export function judgeStaff(expectedPitch, notes) {
@@ -186,4 +324,14 @@ export function judgeChord(expectedPitchClasses, notes) {
     if (!actual.has(pc)) return false;
   }
   return true;
+}
+
+export function judgeScale(expectedNotes, notes) {
+  if (!Array.isArray(notes) || notes.length !== expectedNotes.length) return 0;
+  let correct = 0;
+  for (let i = 0; i < expectedNotes.length; i++) {
+    const n = notes[i];
+    if (isPitch(n) && n.step === expectedNotes[i].step && n.alter === expectedNotes[i].alter) correct++;
+  }
+  return correct;
 }

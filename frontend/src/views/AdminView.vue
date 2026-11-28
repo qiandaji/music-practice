@@ -82,6 +82,9 @@
               <el-table-column label="功能谱" width="100">
                 <template #default="{ row }">{{ modeCell(row.byMode?.chord) }}</template>
               </el-table-column>
+              <el-table-column label="音阶" width="100">
+                <template #default="{ row }">{{ modeCell(row.byMode?.scale) }}</template>
+              </el-table-column>
               <el-table-column label="操作" width="180">
                 <template #default="{ row }">
                   <el-button size="small" @click.stop="clearUserExercises(row)">清除统计</el-button>
@@ -201,7 +204,7 @@ function fmtDuration(ms) {
   return Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒'
 }
 function modeName(m) {
-  return m === 'staff' ? '五线谱' : m === 'chord' ? '功能谱' : m === 'sight' ? '视奏' : m
+  return m === 'staff' ? '五线谱' : m === 'chord' ? '功能谱' : m === 'scale' ? '音阶' : m === 'sight' ? '视奏' : m
 }
 function modeCell(bm) {
   if (!bm || !bm.totalNotes) return '—'

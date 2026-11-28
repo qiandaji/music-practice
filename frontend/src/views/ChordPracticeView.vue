@@ -10,6 +10,12 @@
           <el-button type="primary" :loading="loading" @click="start">开始练习</el-button>
         </el-form-item>
       </el-form>
+      <div class="quality-block">
+        <p class="hint">和弦品质（至少选 1 种）：</p>
+        <el-checkbox-group v-model="selectedQualities">
+          <el-checkbox v-for="q in QUALITIES" :key="q.suffix" :value="q.suffix">{{ q.label }}</el-checkbox>
+        </el-checkbox-group>
+      </div>
       <p class="hint">显示和弦标记，在键盘上选出该和弦的全部组成音（顺序与八度不限）。</p>
     </el-card>
 
@@ -52,8 +58,21 @@ import PianoKeyboard from '../components/PianoKeyboard.vue'
 import { midiToPitch, pitchToPc, chordIntervalText } from '../music.js'
 import { playChord } from '../audio.js'
 
+const QUALITIES = [
+  { suffix: '', label: '大三和弦' },
+  { suffix: 'm', label: '小三和弦' },
+  { suffix: '°', label: '减三和弦' },
+  { suffix: '+', label: '增三和弦' },
+  { suffix: '7', label: '属七和弦' },
+  { suffix: '△7', label: '大七和弦' },
+  { suffix: 'm7', label: '小七和弦' },
+  { suffix: 'ø7', label: '半减七和弦' },
+  { suffix: '°7', label: '减七和弦' },
+]
+
 const phase = ref('setup')
 const count = ref(10)
+const selectedQualities = ref(QUALITIES.map((q) => q.suffix))
 const loading = ref(false)
 const token = ref('')
 const questions = ref([])
@@ -81,9 +100,13 @@ function pcName(pc) {
 }
 
 async function start() {
+  if (selectedQualities.value.length === 0) {
+    ElMessage.warning('请至少选择一种和弦品质')
+    return
+  }
   loading.value = true
   try {
-    const data = await api.createExercise('chord', { count: count.value })
+    const data = await api.createExercise('chord', { count: count.value, qualities: selectedQualities.value })
     token.value = data.token
     questions.value = data.questions
     idx.value = 0
@@ -177,4 +200,5 @@ function again() {
 <style scoped>
 .practice-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
 .action-row { margin-top: 12px; display: flex; gap: 8px; }
+.quality-block { margin: 4px 0 8px; }
 </style>

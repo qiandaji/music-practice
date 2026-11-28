@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pitchToMidi } from '../src/music.js';
+import { pitchToMidi, CHORD_ROOTS, CHORD_QUALITIES, chordSymbolFor } from '../src/music.js';
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-test-'));
 process.env.DATA_DIR = dataDir;
@@ -90,7 +90,16 @@ test('API 全链路冒烟', async (t) => {
   assert.equal(chord.body.questions.length, 6);
   modes.push(chord.body);
 
-  const totals = [5, 6];
+  const scale = await post('scale', { count: 5, categories: ['major'] });
+  assert.equal(scale.status, 201);
+  assert.equal(scale.body.questions.length, 5);
+  for (const q of scale.body.questions) {
+    assert.equal(q.prompt.type, 'scale');
+    assert.equal(q.answer.notes.length, 15);
+  }
+  modes.push(scale.body);
+
+  const totals = [5, 6, 75];
   for (let i = 0; i < modes.length; i++) {
     const qs = modes[i].questions;
     const answers = qs.map(q => {
@@ -115,18 +124,21 @@ test('API 全链路冒烟', async (t) => {
   assert.equal(statsBody.users.length, 1);
   const u = statsBody.users[0];
   assert.equal(u.username, 'alice');
-  assert.equal(u.totalNotes, 5 + 6);
+  assert.equal(u.totalNotes, 5 + 6 + 75);
   assert.equal(u.correctNotes, u.totalNotes);
   assert.equal(u.accuracy, 1);
-  assert.ok(u.byMode.staff && u.byMode.chord);
-  assert.deepEqual(Object.keys(u.byMode), ['staff', 'chord']);
+  assert.ok(u.byMode.staff && u.byMode.chord && u.byMode.scale);
+  assert.deepEqual(Object.keys(u.byMode), ['staff', 'chord', 'scale']);
+  assert.equal(u.byMode.scale.totalNotes, 75);
+  assert.equal(u.byMode.scale.correctNotes, 75);
+  assert.equal(u.byMode.scale.accuracy, 1);
 
   const detail = await fetch(base + '/api/admin/stats/' + u.id, { headers: { cookie: admin.header() } });
   const detailBody = await detail.json();
   assert.equal(detail.status, 200);
   assert.equal(detailBody.user.id, u.id);
-  assert.equal(detailBody.exercises.length, 2);
-  assert.deepEqual(detailBody.exercises.map(e => e.mode).sort(), ['chord', 'staff']);
+  assert.equal(detailBody.exercises.length, 3);
+  assert.deepEqual(detailBody.exercises.map(e => e.mode).sort(), ['chord', 'scale', 'staff']);
 
   const logout = await fetch(base + '/api/auth/logout', { method: 'POST', headers: { cookie: user.header() } });
   user.set(logout);
@@ -249,6 +261,7 @@ test('管理删除与邀请码自动清理', async (t) => {
   assert.equal(daveStat.accuracy, null);
   assert.equal(daveStat.byMode.staff, null);
   assert.equal(daveStat.byMode.chord, null);
+  assert.equal(daveStat.byMode.scale, null);
   const daveDetail = await adminJson('/api/admin/stats/' + daveId);
   assert.equal(daveDetail.status, 200);
   assert.deepEqual(daveDetail.body.exercises, []);
@@ -372,10 +385,11 @@ test('修改密码与 staff 难度', async (t) => {
   assert.equal(advanced.status, 201);
   for (const q of advanced.body.questions) {
     assert.equal(q.prompt.type, 'chord');
-    assert.equal(q.prompt.notes.length, 3);
+    assert.ok(!('clef' in q.prompt), 'advanced 不应携带 clef');
+    const n = q.prompt.notes.length;
+    assert.ok(n >= 4 && n <= 10, 'advanced 音数越界 ' + n);
     const mids = q.prompt.notes.map(pitchToMidi);
-    assert.ok(mids[0] >= 53 && mids[0] <= 81, 'advanced 根音越界');
-    assert.ok(mids[2] <= 89, 'advanced 最高音越界');
+    assert.ok(mids.every(m => m >= 40 && m <= 84), 'advanced midi 越界 ' + mids);
     assert.deepEqual(q.answer.notes, q.prompt.notes);
   }
   const advancedDone = await post('/api/exercises/complete', user, {
@@ -390,6 +404,139 @@ test('修改密码与 staff 难度', async (t) => {
   assert.equal(invalid.status, 400);
   assert.equal(invalid.body.error.code, 'BAD_SETTINGS');
   assert.equal(invalid.body.error.message, 'difficulty 无效');
+});
+test('v1.7.0：chord qualities、scale 判分与统计聚合', async (t) => {
+  const server = app.listen(0);
+  await new Promise(r => server.once('listening', r));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const admin = jar();
+  const user = jar();
+  t.after(() => server.close());
+
+  const adminLogin = await fetch(base + '/api/admin/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ password: 'admin456' }),
+  });
+  admin.set(adminLogin);
+  assert.equal(adminLogin.status, 200);
+
+  const inv = await fetch(base + '/api/admin/invite-codes', {
+    method: 'POST', headers: { 'content-type': 'application/json', cookie: admin.header() },
+    body: JSON.stringify({ maxUses: 5, expiresAt: null }),
+  });
+  const invBody = await inv.json();
+  assert.equal(inv.status, 201);
+
+  const reg = await fetch(base + '/api/auth/register', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'grace', password: 'secret1', inviteCode: invBody.code.code }),
+  });
+  user.set(reg);
+  const regBody = await reg.json();
+  assert.equal(reg.status, 201);
+  const userId = regBody.user.id;
+
+  const post = (url, jarObj, body) => fetch(base + url, {
+    method: 'POST', headers: { 'content-type': 'application/json', cookie: jarObj.header() },
+    body: JSON.stringify(body),
+  }).then(async r => ({ status: r.status, body: await r.json() }));
+  const postExercise = (mode, settings) => post('/api/exercises', user, { mode, settings });
+
+  const invalidQualitiesEmpty = await postExercise('chord', { count: 5, qualities: [] });
+  assert.equal(invalidQualitiesEmpty.status, 400);
+  assert.equal(invalidQualitiesEmpty.body.error.code, 'BAD_SETTINGS');
+  assert.equal(invalidQualitiesEmpty.body.error.message, 'qualities 不能为空');
+
+  const invalidQualitiesBad = await postExercise('chord', { count: 5, qualities: ['x'] });
+  assert.equal(invalidQualitiesBad.status, 400);
+  assert.equal(invalidQualitiesBad.body.error.code, 'BAD_SETTINGS');
+  assert.equal(invalidQualitiesBad.body.error.message, 'qualities 含非法值');
+
+  const invalidCategoriesEmpty = await postExercise('scale', { count: 5, categories: [] });
+  assert.equal(invalidCategoriesEmpty.status, 400);
+  assert.equal(invalidCategoriesEmpty.body.error.code, 'BAD_SETTINGS');
+  assert.equal(invalidCategoriesEmpty.body.error.message, 'categories 不能为空');
+
+  const invalidCategoriesBad = await postExercise('scale', { count: 5, categories: ['x'] });
+  assert.equal(invalidCategoriesBad.status, 400);
+  assert.equal(invalidCategoriesBad.body.error.code, 'BAD_SETTINGS');
+  assert.equal(invalidCategoriesBad.body.error.message, 'categories 含非法值');
+
+  const invalidCount = await postExercise('scale', { count: 3 });
+  assert.equal(invalidCount.status, 400);
+  assert.equal(invalidCount.body.error.code, 'BAD_SETTINGS');
+
+  const allowed = new Set(['7', '△7']);
+  const chord = await postExercise('chord', { count: 8, qualities: ['7', '△7'] });
+  assert.equal(chord.status, 201);
+  assert.equal(chord.body.questions.length, 8);
+  for (const q of chord.body.questions) {
+    const suffix = ['△7', '7'].find(s => q.prompt.symbol.endsWith(s));
+    assert.ok(suffix, '品质越界 ' + q.prompt.symbol);
+    const rootName = q.prompt.symbol.slice(0, -suffix.length);
+    const root = CHORD_ROOTS.find(r => r.name === rootName);
+    const quality = CHORD_QUALITIES.find(c => c.suffix === suffix);
+    assert.ok(root, '根音越界 ' + q.prompt.symbol);
+    assert.equal(q.prompt.symbol, chordSymbolFor(root, quality));
+  }
+  const chordDone = await post('/api/exercises/complete', user, {
+    token: chord.body.token,
+    answers: chord.body.questions.map(q => ({ id: q.id, notes: q.answer.pitchClasses.map(pc => ({ ...pc, octave: 4 })) })),
+    durationMs: 111,
+  });
+  assert.equal(chordDone.status, 201);
+  assert.equal(chordDone.body.summary.totalNotes, 8);
+  assert.equal(chordDone.body.summary.correctNotes, 8);
+
+  const scale3 = await postExercise('scale', { count: 5, categories: ['major'] });
+  assert.equal(scale3.status, 201);
+  assert.equal(scale3.body.questions.length, 5);
+  for (const q of scale3.body.questions) {
+    assert.equal(q.prompt.type, 'scale');
+    assert.ok(q.prompt.name.endsWith(' 自然大调'), q.prompt.name);
+    assert.equal(q.answer.notes.length, 15);
+  }
+  const scale3Done = await post('/api/exercises/complete', user, {
+    token: scale3.body.token,
+    answers: scale3.body.questions.map(q => ({ id: q.id, notes: q.answer.notes })),
+    durationMs: 222,
+  });
+  assert.equal(scale3Done.status, 201);
+  assert.equal(scale3Done.body.summary.totalNotes, 75);
+  assert.equal(scale3Done.body.summary.correctNotes, 75);
+  assert.equal(scale3Done.body.summary.accuracy, 1);
+
+  const scale1 = await postExercise('scale', { count: 5, categories: ['major'] });
+  assert.equal(scale1.status, 201);
+  const wrong = scale1.body.questions.map(q => {
+    const notes = q.answer.notes.map(n => ({ ...n }));
+    const e = q.answer.notes[1];
+    notes[1] = { step: e.step === 'C' ? 'D' : 'C', alter: 0, octave: e.octave };
+    return { id: q.id, notes };
+  });
+  const scale1Done = await post('/api/exercises/complete', user, {
+    token: scale1.body.token,
+    answers: wrong,
+    durationMs: 333,
+  });
+  assert.equal(scale1Done.status, 201);
+  assert.equal(scale1Done.body.summary.totalNotes, 75);
+  assert.equal(scale1Done.body.summary.correctNotes, 70);
+  assert.equal(scale1Done.body.summary.accuracy, 70 / 75);
+
+  const stats = await fetch(base + '/api/admin/stats', { headers: { cookie: admin.header() } });
+  const statsBody = await stats.json();
+  assert.equal(stats.status, 200);
+  const grace = statsBody.users.find(u => u.username === 'grace');
+  assert.ok(grace);
+  assert.equal(grace.totalNotes, 8 + 75 + 75);
+  assert.equal(grace.correctNotes, 8 + 75 + 70);
+  assert.ok(grace.byMode.scale);
+  assert.equal(grace.byMode.scale.totalNotes, 150);
+  assert.equal(grace.byMode.scale.correctNotes, 145);
+  assert.equal(grace.byMode.scale.accuracy, 145 / 150);
+  assert.ok(grace.byMode.chord);
+  assert.equal(grace.byMode.chord.totalNotes, 8);
 });
 
 

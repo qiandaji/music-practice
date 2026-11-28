@@ -1,11 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  CHORD_ROOTS, CHORD_QUALITIES, chordTones, chordSymbolFor,
-  generateStaffQuestions, generateChordQuestions,
-  pitchToMidi, pitchToPc, judgeStaff, judgeChord,
+  CHORD_ROOTS, CHORD_QUALITIES, SCALE_CATEGORIES, chordTones, chordSymbolFor, chordNameZh,
+  generateStaffQuestions, generateChordQuestions, generateScaleQuestions,
+  pitchToMidi, pitchToPc, mod12, judgeStaff, judgeChord, judgeScale,
   RANGE,
 } from '../src/music.js';
+
+function lcg(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
 
 test('108 个和弦符号与 Real Book 语义', () => {
   assert.equal(CHORD_ROOTS.length * CHORD_QUALITIES.length, 108);
@@ -49,7 +57,7 @@ test('staff 出题：范围、去重、谱号、数量', () => {
   }
 });
 
-test('staff 难度：basic/entry 单音范围、advanced 原位三和弦', () => {
+test('staff 难度：basic/entry 单音范围、advanced 4–10 音和弦', () => {
   for (const [difficulty, min, max] of [['basic', 59, 84], ['entry', 53, 89]]) {
     const qs = generateStaffQuestions(20, difficulty);
     assert.equal(qs.length, 20);
@@ -63,28 +71,30 @@ test('staff 难度：basic/entry 单音范围、advanced 原位三和弦', () =>
       assert.deepEqual(q.answer.notes, [q.prompt.pitch]);
     }
   }
-  const qs = generateStaffQuestions(20, 'advanced');
+  const qs = generateStaffQuestions(20, 'advanced', lcg(42));
   assert.equal(qs.length, 20);
   const keys = new Set();
   for (const q of qs) {
     assert.equal(q.prompt.type, 'chord');
-    assert.equal(q.prompt.notes.length, 3);
-    assert.equal(q.answer.notes.length, 3);
+    assert.ok(!('clef' in q.prompt), 'advanced 不应携带 clef');
+    const n = q.prompt.notes.length;
+    assert.ok(n >= 4 && n <= 10, '音数越界 ' + n);
+    assert.deepEqual(q.answer.notes, q.prompt.notes);
     const mids = q.prompt.notes.map(pitchToMidi);
-    assert.ok(mids[0] >= 53 && mids[0] <= 81, '根音越界 ' + mids[0]);
-    assert.ok(mids[2] <= 89, '最高音越界 ' + mids[2]);
-    assert.equal(q.prompt.clef, mids[0] >= 60 ? 'treble' : 'bass');
-    const pcs = q.answer.notes.map(pitchToPc);
-    const third = (pcs[1] - pcs[0] + 12) % 12;
-    const fifth = (pcs[2] - pcs[0] + 12) % 12;
-    assert.ok([3, 4].includes(third), '三音间隔 ' + third);
-    assert.ok([6, 7, 8].includes(fifth), '五音间隔 ' + fifth);
-    keys.add(pcs[0] + ':' + third + ':' + fifth);
+    assert.ok(mids.every(m => m >= RANGE.minMidi && m <= RANGE.maxMidi), 'midi 越界 ' + mids);
+    keys.add(mids.join(','));
   }
   assert.equal(keys.size, 20);
+  const seenN = new Set();
+  for (let seed = 1; seed <= 60; seed++) {
+    for (const q of generateStaffQuestions(20, 'advanced', lcg(seed))) {
+      seenN.add(q.prompt.notes.length);
+    }
+  }
+  assert.deepEqual([...seenN].sort((a, b) => a - b), [4, 5, 6, 7, 8, 9, 10]);
 });
 
-test('chord 出题：去重、答案 pitchClasses 合法', () => {
+test('chord 出题：去重、qualities 过滤、答案 pitchClasses 合法', () => {
   for (const count of [5, 20]) {
     const qs = generateChordQuestions(count);
     assert.equal(qs.length, count);
@@ -99,6 +109,112 @@ test('chord 出题：去重、答案 pitchClasses 合法', () => {
       }
     }
   }
+  const bySymbol = new Map();
+  for (const root of CHORD_ROOTS) {
+    for (const q of CHORD_QUALITIES) {
+      if (['7', '△7'].includes(q.suffix)) bySymbol.set(chordSymbolFor(root, q), { root, q });
+    }
+  }
+  const filtered = generateChordQuestions(20, ['7', '△7']);
+  assert.equal(filtered.length, 20);
+  assert.equal(new Set(filtered.map(q => q.prompt.symbol)).size, 20);
+  for (const q of filtered) {
+    const hit = bySymbol.get(q.prompt.symbol);
+    assert.ok(hit, '越界符号 ' + q.prompt.symbol);
+    assert.deepEqual(q.answer.pitchClasses, chordTones(hit.root, hit.q));
+    assert.equal(q.prompt.nameZh, chordNameZh(hit.root, hit.q));
+  }
+  assert.deepEqual(generateChordQuestions(5, []), []);
+  const repeated = generateChordQuestions(20, ['']);
+  assert.equal(repeated.length, 20);
+  for (const q of repeated) assert.ok(bySymbolAll('').has(q.prompt.symbol));
+});
+
+function bySymbolAll(suffix) {
+  const set = new Set();
+  for (const root of CHORD_ROOTS) set.add(chordSymbolFor(root, CHORD_QUALITIES.find(q => q.suffix === suffix)));
+  return set;
+}
+
+const MAJOR_SEQ = [0, 2, 4, 5, 7, 9, 11, 0, 11, 9, 7, 5, 4, 2, 0];
+const NATURAL_MINOR_SEQ = [0, 2, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 2, 0];
+const HARMONIC_MINOR_SEQ = [0, 2, 3, 5, 7, 8, 11, 0, 11, 8, 7, 5, 3, 2, 0];
+const MELODIC_MINOR_SEQ = [0, 2, 3, 5, 7, 9, 11, 0, 10, 8, 7, 5, 3, 2, 0];
+const MODE_SEQS = {
+  '爱奥尼亚调式': [0, 2, 4, 5, 7, 9, 11, 0, 11, 9, 7, 5, 4, 2, 0],
+  '多利亚调式': [0, 2, 3, 5, 7, 9, 10, 0, 10, 9, 7, 5, 3, 2, 0],
+  '弗里几亚调式': [0, 1, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 1, 0],
+  '利底亚调式': [0, 2, 4, 6, 7, 9, 11, 0, 11, 9, 7, 6, 4, 2, 0],
+  '混合利底亚调式': [0, 2, 4, 5, 7, 9, 10, 0, 10, 9, 7, 5, 4, 2, 0],
+  '伊奥利亚调式': [0, 2, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 2, 0],
+  '洛克里亚调式': [0, 1, 3, 5, 6, 8, 10, 0, 10, 8, 6, 5, 3, 1, 0],
+};
+const PENTA_SEQS = {
+  '五声音阶(大调)': [0, 2, 4, 7, 9, 0, 9, 7, 4, 2, 0],
+  '五声音阶(小调)': [0, 3, 5, 7, 10, 0, 10, 7, 5, 3, 0],
+};
+
+function rootOfName(name) {
+  return CHORD_ROOTS.find(r => name.startsWith(r.name + ' '));
+}
+
+test('scale 出题：全类与各类序列严格符合契约', () => {
+  assert.deepEqual(SCALE_CATEGORIES, ['major', 'naturalMinor', 'harmonicMinor', 'melodicMinor', 'modes', 'pentatonic']);
+  const all = generateScaleQuestions(20);
+  assert.equal(all.length, 20);
+  assert.equal(new Set(all.map(q => q.prompt.name)).size, 20);
+  for (const q of all) {
+    assert.equal(q.prompt.type, 'scale');
+    assert.ok([15, 11].includes(q.answer.notes.length), q.prompt.name);
+    for (const n of q.answer.notes) {
+      assert.ok(typeof n.step === 'string' && Number.isInteger(n.alter) && Number.isInteger(n.octave));
+    }
+  }
+  const named = {
+    major: ['自然大调', MAJOR_SEQ],
+    naturalMinor: ['自然小调', NATURAL_MINOR_SEQ],
+    harmonicMinor: ['和声小调', HARMONIC_MINOR_SEQ],
+    melodicMinor: ['旋律小调', MELODIC_MINOR_SEQ],
+  };
+  for (const [cat, [suffix, seq]] of Object.entries(named)) {
+    const qs = generateScaleQuestions(12, [cat]);
+    assert.equal(qs.length, 12, cat);
+    const roots = new Set();
+    for (const q of qs) {
+      const root = rootOfName(q.prompt.name);
+      assert.ok(root, '无法解析根音: ' + q.prompt.name);
+      roots.add(root.name);
+      assert.equal(q.prompt.name, root.name + ' ' + suffix);
+      assert.deepEqual(q.answer.notes.map(pitchToPc), seq.map(pc => mod12(pitchToPc(root) + pc)));
+      assert.equal(q.answer.notes[0].step, root.step);
+      assert.equal(q.answer.notes[0].alter, root.alter);
+    }
+    assert.equal(roots.size, 12, cat + ' 根音未全覆盖');
+  }
+  const modes = generateScaleQuestions(84, ['modes']);
+  assert.equal(modes.length, 84);
+  const modeNames = new Set();
+  for (const q of modes) {
+    const root = rootOfName(q.prompt.name);
+    assert.ok(root, '无法解析根音: ' + q.prompt.name);
+    const modeName = q.prompt.name.slice(root.name.length + 1);
+    const seq = MODE_SEQS[modeName];
+    assert.ok(seq, '未知调式 ' + modeName);
+    modeNames.add(modeName);
+    assert.deepEqual(q.answer.notes.map(pitchToPc), seq.map(pc => mod12(pitchToPc(root) + pc)));
+  }
+  assert.equal(modeNames.size, 7);
+  const pentas = generateScaleQuestions(24, ['pentatonic']);
+  assert.equal(pentas.length, 24);
+  for (const q of pentas) {
+    const root = rootOfName(q.prompt.name);
+    assert.ok(root, '无法解析根音: ' + q.prompt.name);
+    const name = q.prompt.name.slice(root.name.length + 1);
+    const seq = PENTA_SEQS[name];
+    assert.ok(seq, '未知五声 ' + name);
+    assert.deepEqual(q.answer.notes.map(pitchToPc), seq.map(pc => mod12(pitchToPc(root) + pc)));
+  }
+  assert.deepEqual(generateScaleQuestions(5, []), []);
 });
 
 test('judgeStaff：恰好 1 个音符且 step/alter 全等（八度不限）', () => {
@@ -132,4 +248,29 @@ test('judgeChord：音级集合相等（无视八度/顺序/等音拼写）', ()
     { step: 'C', alter: 0, octave: 5 },
   ]), true);
   assert.equal(judgeChord(c7, []), false);
+});
+
+test('judgeScale：长度须相等、逐位 step/alter 匹配（八度不限）', () => {
+  const expected = [
+    { step: 'C', alter: 0, octave: 4 },
+    { step: 'D', alter: 0, octave: 4 },
+    { step: 'E', alter: 0, octave: 4 },
+  ];
+  assert.equal(judgeScale(expected, [
+    { step: 'C', alter: 0, octave: 5 },
+    { step: 'D', alter: 0, octave: 6 },
+    { step: 'F', alter: 0, octave: 4 },
+  ]), 2);
+  assert.equal(judgeScale(expected, [
+    { step: 'C', alter: 1, octave: 4 },
+    { step: 'D', alter: 0, octave: 4 },
+    { step: 'E', alter: -1, octave: 4 },
+  ]), 1);
+  assert.equal(judgeScale(expected, expected.slice(0, 2)), 0);
+  assert.equal(judgeScale(expected, null), 0);
+  assert.equal(judgeScale(expected, [
+    { step: 'C', alter: 0, octave: 4 },
+    { step: 'D', alter: 0, octave: 4 },
+    { step: 'E', alter: 0, octave: 4 },
+  ]), 3);
 });

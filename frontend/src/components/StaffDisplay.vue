@@ -91,20 +91,9 @@ function drawStaveNotes(ctx, stave, notes, clef) {
   }
   Formatter.FormatAndDraw(ctx, stave, tickables, { autoBeam: true })
 }
-function renderSingle() {
-  const el = singleRef.value
-  clearEl(el)
-  if (!el) return
-  const pitches = props.notes && props.notes.length ? props.notes : props.pitch ? [props.pitch] : []
-  if (!pitches.length) return
-  const renderer = new Renderer(el, Renderer.Backends.SVG)
-  renderer.resize(280, 150)
-  const ctx = renderer.getContext()
-  const stave = new Stave(10, 40, 260)
-  stave.addClef(props.clef)
-  stave.setContext(ctx).draw()
+function drawChordStave(ctx, stave, clef, pitches) {
   const note = new StaveNote({
-    clef: props.clef,
+    clef,
     keys: pitches.map((p) => pitchToVexKey(p, true)),
     duration: 'q',
   })
@@ -112,6 +101,53 @@ function renderSingle() {
     const acc = vexAccidental(p)
     if (acc) note.addModifier(new Accidental(acc), i)
   })
+  if (props.highlight) note.setStyle(HIGHLIGHT)
+  Formatter.FormatAndDraw(ctx, stave, [note])
+}
+function renderSingle() {
+  const el = singleRef.value
+  clearEl(el)
+  if (!el) return
+  const renderer = new Renderer(el, Renderer.Backends.SVG)
+  const ctx = renderer.getContext()
+  const isChord = !!(props.notes && props.notes.length)
+  if (isChord) {
+    // 和弦题：音跨两侧（既有 midi>=60 又有 midi<60）渲染大谱表，否则单谱表
+    const treble = props.notes.filter((p) => pitchToMidi(p) >= 60)
+    const bass = props.notes.filter((p) => pitchToMidi(p) < 60)
+    if (treble.length && bass.length) {
+      renderer.resize(280, 250)
+      const stTop = new Stave(10, 30, 260).addClef('treble')
+      const stBot = new Stave(10, 130, 260).addClef('bass')
+      stTop.setContext(ctx).draw()
+      stBot.setContext(ctx).draw()
+      new StaveConnector(stTop, stBot).setType(StaveConnector.type.BRACE).setContext(ctx).draw()
+      drawChordStave(ctx, stTop, 'treble', treble)
+      drawChordStave(ctx, stBot, 'bass', bass)
+      return
+    }
+    renderer.resize(280, 150)
+    const clef = treble.length ? 'treble' : 'bass'
+    const pitches = treble.length ? treble : bass
+    const stave = new Stave(10, 40, 260)
+    stave.addClef(clef)
+    stave.setContext(ctx).draw()
+    drawChordStave(ctx, stave, clef, pitches)
+    return
+  }
+  if (!props.pitch) return
+  // 单音题：按题面 clef 渲染单谱表
+  renderer.resize(280, 150)
+  const stave = new Stave(10, 40, 260)
+  stave.addClef(props.clef)
+  stave.setContext(ctx).draw()
+  const note = new StaveNote({
+    clef: props.clef,
+    keys: [pitchToVexKey(props.pitch, true)],
+    duration: 'q',
+  })
+  const acc = vexAccidental(props.pitch)
+  if (acc) note.addModifier(new Accidental(acc), 0)
   if (props.highlight) note.setStyle(HIGHLIGHT)
   Formatter.FormatAndDraw(ctx, stave, [note])
 }

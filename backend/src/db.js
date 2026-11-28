@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS invite_codes (
 CREATE TABLE IF NOT EXISTS exercises (
   id            INTEGER PRIMARY KEY,
   user_id       INTEGER NOT NULL REFERENCES users(id),
-  mode          TEXT NOT NULL CHECK(mode IN ('staff','chord')),
+  mode          TEXT NOT NULL CHECK(mode IN ('staff','chord','scale')),
   settings      TEXT NOT NULL,
   total_notes   INTEGER NOT NULL,
   correct_notes INTEGER NOT NULL,

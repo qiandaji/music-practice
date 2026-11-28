@@ -213,7 +213,7 @@ api.delete('/admin/invite-codes/:id', auth.requireAdmin, (req, res) => {
 
 api.get('/admin/stats', auth.requireAdmin, (req, res) => {
   const users = db.prepare('SELECT id, username, created_at FROM users ORDER BY id ASC').all();
-  const modeNames = ['staff', 'chord'];
+  const modeNames = ['staff', 'chord', 'scale'];
   const byModeStmt = db.prepare('SELECT SUM(total_notes) AS t, SUM(correct_notes) AS c, SUM(duration_ms) AS d FROM exercises WHERE user_id = ? AND mode = ?');
   const usersJson = users.map(u => {
     const agg = db.prepare('SELECT SUM(duration_ms) AS d, SUM(total_notes) AS t, SUM(correct_notes) AS c FROM exercises WHERE user_id = ?').get(u.id);
@@ -297,26 +297,48 @@ api.delete('/admin/users/:userId', auth.requireAdmin, (req, res) => {
 
 api.post('/exercises', auth.requireUser, (req, res) => {
   const { mode, settings } = req.body ?? {};
+  if (!['staff', 'chord', 'scale'].includes(mode)) {
+    return fail(res, 400, 'BAD_SETTINGS', '练习模式无效');
+  }
+  const count = settings?.count ?? 10;
+  if (!Number.isInteger(count) || count < 5 || count > 20) {
+    return fail(res, 400, 'BAD_SETTINGS', 'count 必须是 5–20 的整数');
+  }
   let normalized;
   let questions;
-  if (mode === 'staff' || mode === 'chord') {
-    const count = settings?.count ?? 10;
-    if (!Number.isInteger(count) || count < 5 || count > 20) {
-      return fail(res, 400, 'BAD_SETTINGS', 'count 必须是 5–20 的整数');
+  if (mode === 'staff') {
+    const difficulty = settings?.difficulty ?? 'basic';
+    if (!['basic', 'entry', 'advanced'].includes(difficulty)) {
+      return fail(res, 400, 'BAD_SETTINGS', 'difficulty 无效');
     }
-    if (mode === 'staff') {
-      const difficulty = settings?.difficulty ?? 'basic';
-      if (!['basic', 'entry', 'advanced'].includes(difficulty)) {
-        return fail(res, 400, 'BAD_SETTINGS', 'difficulty 无效');
+    normalized = { count, difficulty };
+    questions = music.generateStaffQuestions(count, difficulty);
+  } else if (mode === 'chord') {
+    const valid = new Set(music.CHORD_QUALITIES.map(q => q.suffix));
+    let qualities = null;
+    if (settings?.qualities !== undefined && settings?.qualities !== null) {
+      const q = settings.qualities;
+      if (!Array.isArray(q) || q.length === 0) return fail(res, 400, 'BAD_SETTINGS', 'qualities 不能为空');
+      for (const s of q) {
+        if (typeof s !== 'string' || !valid.has(s)) return fail(res, 400, 'BAD_SETTINGS', 'qualities 含非法值');
       }
-      normalized = { count, difficulty };
-      questions = music.generateStaffQuestions(count, difficulty);
-    } else {
-      normalized = { count };
-      questions = music.generateChordQuestions(count);
+      qualities = [...new Set(q)];
     }
+    normalized = qualities ? { count, qualities } : { count };
+    questions = music.generateChordQuestions(count, qualities);
   } else {
-    return fail(res, 400, 'BAD_SETTINGS', '练习模式无效');
+    const valid = new Set(music.SCALE_CATEGORIES);
+    let categories = null;
+    if (settings?.categories !== undefined && settings?.categories !== null) {
+      const c = settings.categories;
+      if (!Array.isArray(c) || c.length === 0) return fail(res, 400, 'BAD_SETTINGS', 'categories 不能为空');
+      for (const s of c) {
+        if (typeof s !== 'string' || !valid.has(s)) return fail(res, 400, 'BAD_SETTINGS', 'categories 含非法值');
+      }
+      categories = [...new Set(c)];
+    }
+    normalized = categories ? { count, categories } : { count };
+    questions = music.generateScaleQuestions(count, categories);
   }
   const token = issueToken({ mode, settings: normalized, questions, exp: Date.now() + TOKEN_TTL_MS });
   res.status(201).json({ token, questions });
@@ -333,7 +355,7 @@ api.post('/exercises/complete', auth.requireUser, (req, res) => {
     return fail(res, 400, 'BAD_ANSWER', '练习时长无效');
   }
   const { mode, settings, questions } = v.data;
-  if (!['staff', 'chord'].includes(mode) || questions.length === 0) {
+  if (!['staff', 'chord', 'scale'].includes(mode) || questions.length === 0) {
     return fail(res, 400, 'TOKEN_INVALID', '题目令牌无效');
   }
   const byId = new Map();
@@ -347,16 +369,19 @@ api.post('/exercises/complete', auth.requireUser, (req, res) => {
   let totalNotes = 0;
   let correctNotes = 0;
   for (const q of questions) {
-    totalNotes++;
     const notes = byId.get(q.id);
-    if (mode === 'staff') {
-      if (q.prompt?.type === 'chord') {
-        if (music.judgeChord(q.answer.notes, notes)) correctNotes++;
-      } else if (music.judgeStaff(q.answer.notes[0], notes)) {
-        correctNotes++;
-      }
-    } else if (music.judgeChord(q.answer.pitchClasses, notes)) {
-      correctNotes++;
+    const type = q.prompt?.type;
+    if (type === 'chord') {
+      totalNotes += 1;
+      const expected = q.answer?.pitchClasses ?? q.answer?.notes;
+      if (music.judgeChord(expected, notes)) correctNotes += 1;
+    } else if (type === 'scale') {
+      const expected = q.answer?.notes ?? [];
+      totalNotes += expected.length;
+      correctNotes += music.judgeScale(expected, notes);
+    } else {
+      totalNotes += 1;
+      if (music.judgeStaff(q.answer?.notes?.[0], notes)) correctNotes += 1;
     }
   }
   const dur = Math.floor(durationMs);

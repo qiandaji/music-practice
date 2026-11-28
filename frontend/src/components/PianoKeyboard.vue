@@ -11,7 +11,7 @@
           :style="{ left: k.left + 'px', width: whiteW + 'px' }"
           :title="k.name"
           @pointerdown.prevent="onPointer(k.midi)"
-        >{{ k.name }}</button>
+        ></button>
         <button
           v-for="k in blackKeys"
           :key="'b' + k.midi"
