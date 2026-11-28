@@ -177,7 +177,7 @@ function submitAnswer() {
     answers.value.push({ id: q.id, notes: [selectedPitchObject()] })
     playNote(pitchToMidi(answerPitch))
   }
-  advanceTimer = setTimeout(advance, 1200)
+  if (feedback.value.ok) advanceTimer = setTimeout(advance, 1200)
 }
 function advance() {
   if (idx.value + 1 < questions.value.length) {
