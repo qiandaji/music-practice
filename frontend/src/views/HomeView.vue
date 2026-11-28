@@ -15,11 +15,6 @@
         <p class="hint">看和弦标记选组成音：C7、Cø7、C△7 ……</p>
         <el-button type="primary" @click="go('chord')">开始</el-button>
       </el-card>
-      <el-card class="mode-card">
-        <h3>👀 视奏练习</h3>
-        <p class="hint">选调式与小节数 → 生成旋律 → 常显谱面跟谱逐音弹奏</p>
-        <el-button type="primary" @click="go('sight')">开始</el-button>
-      </el-card>
     </div>
   </div>
 </template>

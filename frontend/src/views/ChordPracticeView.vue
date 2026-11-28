@@ -49,7 +49,7 @@
 import { computed, reactive, ref } from 'vue'
 import { api } from '../api.js'
 import PianoKeyboard from '../components/PianoKeyboard.vue'
-import { midiToPitch, pitchClassKey } from '../music.js'
+import { midiToPitch, pitchToPc } from '../music.js'
 
 const phase = ref('setup')
 const count = ref(10)
@@ -119,12 +119,12 @@ function clearSelection() {
 }
 function selectedSet() {
   const set = new Set()
-  for (const m of selectedMidis) set.add(pitchClassKey(midiToPitch(m)))
+  for (const m of selectedMidis) set.add(pitchToPc(midiToPitch(m)))
   return set
 }
 function submitAnswer() {
   const q = question.value
-  const expect = new Set(q.answer.pitchClasses.map(pitchClassKey))
+  const expect = new Set(q.answer.pitchClasses.map(pitchToPc))
   const got = selectedSet()
   const ok = got.size === expect.size && [...expect].every((k) => got.has(k))
   const s = {}

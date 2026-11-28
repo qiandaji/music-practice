@@ -182,7 +182,7 @@ api.delete('/admin/invite-codes/:id', auth.requireAdmin, (req, res) => {
 
 api.get('/admin/stats', auth.requireAdmin, (req, res) => {
   const users = db.prepare('SELECT id, username, created_at FROM users ORDER BY id ASC').all();
-  const modeNames = ['staff', 'chord', 'sight'];
+  const modeNames = ['staff', 'chord'];
   const byModeStmt = db.prepare('SELECT SUM(total_notes) AS t, SUM(correct_notes) AS c, SUM(duration_ms) AS d FROM exercises WHERE user_id = ? AND mode = ?');
   const usersJson = users.map(u => {
     const agg = db.prepare('SELECT SUM(duration_ms) AS d, SUM(total_notes) AS t, SUM(correct_notes) AS c FROM exercises WHERE user_id = ?').get(u.id);
@@ -241,21 +241,6 @@ api.post('/exercises', auth.requireUser, (req, res) => {
     }
     normalized = { count };
     questions = mode === 'staff' ? music.generateStaffQuestions(count) : music.generateChordQuestions(count);
-  } else if (mode === 'sight') {
-    const tonic = settings?.tonic;
-    const smode = settings?.mode;
-    const measures = settings?.measures ?? 8;
-    if (typeof tonic !== 'string' || !music.TONIC_NAMES.includes(tonic)) {
-      return fail(res, 400, 'BAD_SETTINGS', '调式主音无效');
-    }
-    if (smode !== 'major' && smode !== 'minor') {
-      return fail(res, 400, 'BAD_SETTINGS', '调式无效');
-    }
-    if (!Number.isInteger(measures) || measures < 4 || measures > 32) {
-      return fail(res, 400, 'BAD_SETTINGS', 'measures 必须是 4–32 的整数');
-    }
-    normalized = { tonic, mode: smode, measures };
-    questions = music.generateSightQuestion(normalized);
   } else {
     return fail(res, 400, 'BAD_SETTINGS', '练习模式无效');
   }
@@ -274,7 +259,7 @@ api.post('/exercises/complete', auth.requireUser, (req, res) => {
     return fail(res, 400, 'BAD_ANSWER', '练习时长无效');
   }
   const { mode, settings, questions } = v.data;
-  if (!['staff', 'chord', 'sight'].includes(mode) || questions.length === 0) {
+  if (!['staff', 'chord'].includes(mode) || questions.length === 0) {
     return fail(res, 400, 'TOKEN_INVALID', '题目令牌无效');
   }
   const byId = new Map();
@@ -287,19 +272,13 @@ api.post('/exercises/complete', auth.requireUser, (req, res) => {
   }
   let totalNotes = 0;
   let correctNotes = 0;
-  if (mode === 'sight') {
-    const q = questions[0];
-    totalNotes = q.answer.notes.length;
-    correctNotes = music.judgeSight(q.answer.notes, byId.get(0) ?? []);
-  } else {
-    for (const q of questions) {
-      totalNotes++;
-      const notes = byId.get(q.id);
-      if (mode === 'staff') {
-        if (music.judgeStaff(q.answer.notes[0], notes)) correctNotes++;
-      } else if (music.judgeChord(q.answer.pitchClasses, notes)) {
-        correctNotes++;
-      }
+  for (const q of questions) {
+    totalNotes++;
+    const notes = byId.get(q.id);
+    if (mode === 'staff') {
+      if (music.judgeStaff(q.answer.notes[0], notes)) correctNotes++;
+    } else if (music.judgeChord(q.answer.pitchClasses, notes)) {
+      correctNotes++;
     }
   }
   const dur = Math.floor(durationMs);

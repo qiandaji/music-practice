@@ -53,7 +53,8 @@ import { computed, ref } from 'vue'
 import { api } from '../api.js'
 import PianoKeyboard from '../components/PianoKeyboard.vue'
 import StaffDisplay from '../components/StaffDisplay.vue'
-import { pitchClassLabel, pitchClassKey, midiToPitch } from '../music.js'
+import { pitchClassLabel, pitchClassKey, midiToPitch, pitchToMidi } from '../music.js'
+import { playNote } from '../audio.js'
 
 const phase = ref('setup')
 const count = ref(10)
@@ -67,6 +68,13 @@ const feedback = ref(null)
 const answers = ref([])
 const startTime = ref(0)
 const summary = ref(null)
+let advanceTimer = null
+function clearAdvance() {
+  if (advanceTimer != null) {
+    clearTimeout(advanceTimer)
+    advanceTimer = null
+  }
+}
 
 const question = computed(() => questions.value[idx.value] || { prompt: {}, answer: { notes: [] } })
 const accuracyText = computed(() =>
@@ -79,6 +87,7 @@ const durationText = computed(() => {
 })
 
 async function start() {
+  clearAdvance()
   loading.value = true
   try {
     const data = await api.createExercise('staff', { count: count.value })
@@ -120,8 +129,10 @@ function submitAnswer() {
     message: ok ? '正确！' : '错误，正确答案是 ' + pitchClassLabel(answerPitch),
   }
   answers.value.push({ id: q.id, notes: [selectedPitchObject()] })
+  playNote(pitchToMidi(answerPitch))
+  advanceTimer = setTimeout(advance, 1200)
 }
-function nextQuestion() {
+function advance() {
   if (idx.value + 1 < questions.value.length) {
     idx.value += 1
     selectedMidi.value = null
@@ -130,6 +141,10 @@ function nextQuestion() {
   } else {
     finish()
   }
+}
+function nextQuestion() {
+  clearAdvance()
+  advance()
 }
 async function finish() {
   loading.value = true
@@ -144,6 +159,7 @@ async function finish() {
   }
 }
 function again() {
+  clearAdvance()
   phase.value = 'setup'
   questions.value = []
   feedback.value = null

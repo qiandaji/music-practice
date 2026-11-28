@@ -89,12 +89,7 @@ test('API 全链路冒烟', async (t) => {
   assert.equal(chord.body.questions.length, 6);
   modes.push(chord.body);
 
-  const sight = await post('sight', { tonic: 'C', mode: 'major', measures: 4 });
-  assert.equal(sight.status, 201);
-  assert.equal(sight.body.questions.length, 1);
-  modes.push(sight.body);
-
-  const totals = [5, 6, sight.body.questions[0].answer.notes.length];
+  const totals = [5, 6];
   for (let i = 0; i < modes.length; i++) {
     const qs = modes[i].questions;
     const answers = qs.map(q => {
@@ -119,17 +114,18 @@ test('API 全链路冒烟', async (t) => {
   assert.equal(statsBody.users.length, 1);
   const u = statsBody.users[0];
   assert.equal(u.username, 'alice');
-  assert.equal(u.totalNotes, 5 + 6 + totals[2]);
+  assert.equal(u.totalNotes, 5 + 6);
   assert.equal(u.correctNotes, u.totalNotes);
   assert.equal(u.accuracy, 1);
-  assert.ok(u.byMode.staff && u.byMode.chord && u.byMode.sight);
+  assert.ok(u.byMode.staff && u.byMode.chord);
+  assert.deepEqual(Object.keys(u.byMode), ['staff', 'chord']);
 
   const detail = await fetch(base + '/api/admin/stats/' + u.id, { headers: { cookie: admin.header() } });
   const detailBody = await detail.json();
   assert.equal(detail.status, 200);
   assert.equal(detailBody.user.id, u.id);
-  assert.equal(detailBody.exercises.length, 3);
-  assert.deepEqual(detailBody.exercises.map(e => e.mode).sort(), ['chord', 'sight', 'staff']);
+  assert.equal(detailBody.exercises.length, 2);
+  assert.deepEqual(detailBody.exercises.map(e => e.mode).sort(), ['chord', 'staff']);
 
   const logout = await fetch(base + '/api/auth/logout', { method: 'POST', headers: { cookie: user.header() } });
   user.set(logout);

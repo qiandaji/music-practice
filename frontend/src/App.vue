@@ -33,7 +33,6 @@ const views = {
   home: HomeView,
   staff: defineAsyncComponent(() => import('./views/StaffPracticeView.vue')),
   chord: defineAsyncComponent(() => import('./views/ChordPracticeView.vue')),
-  sight: defineAsyncComponent(() => import('./views/SightPracticeView.vue')),
   admin: defineAsyncComponent(() => import('./views/AdminView.vue')),
 }
 

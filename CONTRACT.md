@@ -21,7 +21,7 @@ pitch = { step: 'C'|'D'|'E'|'F'|'G'|'A'|'B', alter: 整数(-2..2)，octave: 整�
 ## 4. 数据模型（SQLite，WAL）
 users(id INTEGER PK, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, salt TEXT NOT NULL, created_at INTEGER NOT NULL)
 invite_codes(id INTEGER PK, code TEXT UNIQUE NOT NULL, max_uses INTEGER NOT NULL, used_count INTEGER NOT NULL DEFAULT 0, expires_at INTEGER, created_at INTEGER NOT NULL)
-exercises(id INTEGER PK, user_id INTEGER NOT NULL REFERENCES users(id), mode TEXT NOT NULL CHECK(mode IN ('staff','chord','sight')), settings TEXT NOT NULL, total_notes INTEGER NOT NULL, correct_notes INTEGER NOT NULL, duration_ms INTEGER NOT NULL, created_at INTEGER NOT NULL)
+exercises(id INTEGER PK, user_id INTEGER NOT NULL REFERENCES users(id), mode TEXT NOT NULL CHECK(mode IN ('staff','chord')), settings TEXT NOT NULL, total_notes INTEGER NOT NULL, correct_notes INTEGER NOT NULL, duration_ms INTEGER NOT NULL, created_at INTEGER NOT NULL)
 （管理员不落 users 表：密码走 ADMIN_PASSWORD，见 §5。）
 
 ## 5. 认证
@@ -49,18 +49,17 @@ GET /api/admin/invite-codes -> 200 {codes:[{id,code,maxUses,usedCount,expiresAt,
 POST /api/admin/invite-codes {maxUses, expiresAt} -> 201 {code:{id,code,maxUses,usedCount:0,expiresAt,createdAt}}
   maxUses 整数 1..10000；expiresAt 为毫秒时间戳或 null（永不过期）。
 DELETE /api/admin/invite-codes/:id -> 200 {ok:true}（物理删除）
-GET /api/admin/stats -> 200 {users:[{id,username,createdAt,totalDurationMs,totalNotes,correctNotes,accuracy,byMode:{staff:{totalNotes,correctNotes,accuracy,durationMs}|null,chord:{...}|null,sight:{...}|null}}]}
+GET /api/admin/stats -> 200 {users:[{id,username,createdAt,totalDurationMs,totalNotes,correctNotes,accuracy,byMode:{staff:{totalNotes,correctNotes,accuracy,durationMs}|null,chord:{...}|null}}]}
   仅统计已完成练习；accuracy = correctNotes/totalNotes（0~1，无数据为 null）；byMode 中无该模式数据为 null。
 GET /api/admin/stats/:userId -> 200 {user:{id,username},exercises:[{id,mode,settings,totalNotes,correctNotes,durationMs,createdAt}]}（最近 200 条，倒序）
 
 ### 练习（requireUser）
-POST /api/exercises {mode:'staff'|'chord'|'sight', settings}
+POST /api/exercises {mode:'staff'|'chord', settings}
   201 {token, questions:[{id:0..n, prompt:{...}, answer:{...}}]}
   token = base64url(JSON{questions, exp:now+2h}).HMAC-SHA256(secret,payload)，服务端无状态校验，不落 pending 行。
   settings：
     staff: {count: 5..20，默认10}
     chord: {count: 5..20，默认10}
-    sight: {tonic:'C'|'C#'|'Db'|'D'|'Eb'|'E'|'F'|'F#'|'G'|'Ab'|'A'|'Bb'|'B', mode:'major'|'minor', measures:4..32 默认8}
   questions 形状见 §7。
 POST /api/exercises/complete {token, answers, durationMs}
   201 {summary:{mode,totalNotes,correctNotes,durationMs,accuracy}}
@@ -82,23 +81,14 @@ GET /api/health -> 200 {ok:true}（无需登录）
   例如 C7 = {C,E,G,Bb}、Cø7 = {C,Eb,Gb,Bb}、C°7 = {C,Eb,Gb,A(理论 Bbb，实际按 A 处理)}。
 - prompt {type:'chord', symbol:'C△7', nameZh:'C 大七'}。
 - answer {pitchClasses:[{step,alter},...]}（和弦组成音的音级集合）。
-- 判定：用户提交 notes（可为任意八度实际音高）映射为音级集合后，与 answer 集合完全相等（顺序无关、八度无关）。
+- 判定：用户提交 notes（可为任意八度实际音高）映射为音级号（0–11，等音合并 Db==C#、Gb==F#）集合后，与 answer 集合完全相等（顺序无关、八度无关）。前端本地判定与后端一致，也必须按音级号合并等音。
 
-### sight（视奏，随机旋律）
-- 按 tonic+mode 生成自然音阶（major=大调，minor=自然小调）内旋律，4/4 拍，measures 小节。
-- 音符音高在 E2–C6 内；时值仅 q(1拍)/h(2拍)/8(半拍)，每小节总时值恰为 4 拍，单音旋律（不同时发声）。
-- 旋律约束：起始音=主音（就近音域内），结束音=主音；相邻音程不超过八度；节奏以 q 为主，偶用 h 或两个 8。
-- prompt {type:'melody', keyName:'G 大调', keySignature:'G'(VexFlow 兼容串，小调可用 'Am' 形式或相对大调，实现时以 VexFlow 实际支持为准并保证谱面调号正确), timeSignature:'4/4', measures:[{number:0..n-1, notes:[{pitch, duration:'q'|'h'|'8', beat:0..3.5(起始拍)}]}]}
-  measures 每项是该小节全部音符（含落在哪个谱表的规则见下）；高音谱表规则：pitch >= C4 归 treble，否则 bass（前端据此分谱渲染）。
-- answer {notes:[pitch,...]} = 全部音符按时间顺序的音高序列。
-- 判定：用户提交该题 notes 序列，逐位比对 step/alter（只判音名，不判八度），correct = 匹配位数，total = 旋律音数。
 
 ## 8. 前端要求（frontend 子代理范围）
-- 视图：注册（用户名+密码+邀请码）、登录、首页（选练习模式）、五线谱练习、功能谱练习、视奏练习、管理员（密码登录；邀请码管理：列表/生成/删除；用户统计：总表+单用户明细）。
+- 视图：注册（用户名+密码+邀请码）、登录、首页（选练习模式：五线谱/功能谱）、五线谱练习、功能谱练习、管理员（密码登录；邀请码管理：列表/生成/删除；用户统计：总表+单用户明细）。
 - PianoKeyboard.vue：屏幕钢琴键固定 C4–C6 两个八度（白键+黑键，宽度自适应容器，移动端无需横向滚动）；电脑键盘映射固定 C4–C6 窗口（无八度移位，映射方案自定并在 README 说明）；按键有 Web Audio 合成音（短包络振荡器，无外部音频资源）；选中/正确/错误视觉状态。
-- StaffDisplay.vue：用 vexflow 渲染；单音题显示对应单谱表（treble/bass）；旋律题渲染大谱表（GrandStaff）+ 调号 + 4/4 拍号，当前待弹音高亮。
-- 练习流程：设置→开始→逐题作答（即时反馈，错题显示正确答案）→提交 complete→显示本次汇总（正确数/总数/准确率/用时）。
-- 视奏流程：生成后谱面常显，用户按顺序在键盘弹奏旋律音（节奏不计分，只按音名序列判定，八度不限），逐音反馈。
+- StaffDisplay.vue：用 vexflow 渲染；单音题显示对应单谱表（treble/bass），当前待弹音高亮。
+- 练习流程：设置→开始→逐题作答（即时反馈，错题显示正确答案）→提交 complete→显示本次汇总（正确数/总数/准确率/用时）。五线谱练习提交答案后立即播放该题实际音高（Web Audio 合成音），约 1.2 秒后自动切到下一题（最后一题自动完成）。
 - api.js 封装 §6 全部端点（fetch + credentials）；未登录跳转登录页；管理员入口页头常显（未登录也可直接进入管理员密码登录）。
 - 构建产物 frontend/dist；npm run build 必须零错误。
 

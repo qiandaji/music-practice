@@ -20,6 +20,10 @@ const FLAT_NAMES = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 
 export function pitchToMidi(p) {
   return 12 * (p.octave + 1) + STEP_SEMITONE[p.step] + p.alter
 }
+// 音级号 0–11（等音合并：C#/Db 同号），用于和弦组成音集合比较
+export function pitchToPc(p) {
+  return ((STEP_SEMITONE[p.step] + p.alter) % 12 + 12) % 12
+}
 // 固定拼写（与契约 §7 和弦音级拼写一致）：C, C#, D, Eb, E, F, F#, G, Ab, A, Bb, B
 const PC_SPELLING = [
   { step: 'C', alter: 0 }, { step: 'C', alter: 1 }, { step: 'D', alter: 0 },

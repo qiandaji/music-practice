@@ -74,9 +74,6 @@
               <el-table-column label="功能谱" width="100">
                 <template #default="{ row }">{{ modeCell(row.byMode?.chord) }}</template>
               </el-table-column>
-              <el-table-column label="视奏" width="100">
-                <template #default="{ row }">{{ modeCell(row.byMode?.sight) }}</template>
-              </el-table-column>
             </el-table>
             <p class="hint" style="margin-top:8px">点击行查看该用户练习明细。</p>
           </el-card>
