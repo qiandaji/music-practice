@@ -72,7 +72,8 @@ const CATEGORIES = [
   { value: 'harmonicMinor', label: '和声小调' },
   { value: 'melodicMinor', label: '旋律小调' },
   { value: 'modes', label: '中古调式' },
-  { value: 'pentatonic', label: '五声音阶' },
+  { value: 'wusheng', label: '五声调式' },
+  { value: 'qisheng', label: '七声调式' },
 ]
 
 const phase = ref('setup')
@@ -220,7 +221,7 @@ function judge() {
   }
   answers.value.push({ id: q.id, notes: got })
   playScale(expect)
-  advanceTimer = setTimeout(advance, 1200)
+  if (ok) advanceTimer = setTimeout(advance, expect.length * 180 + 200)
 }
 
 function advance() {

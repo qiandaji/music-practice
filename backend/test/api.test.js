@@ -462,6 +462,24 @@ test('v1.7.0：chord qualities、scale 判分与统计聚合', async (t) => {
   assert.equal(invalidCategoriesBad.body.error.code, 'BAD_SETTINGS');
   assert.equal(invalidCategoriesBad.body.error.message, 'categories 含非法值');
 
+  const invalidCategoriesPentatonic = await postExercise('scale', { count: 5, categories: ['pentatonic'] });
+  assert.equal(invalidCategoriesPentatonic.status, 400);
+  assert.equal(invalidCategoriesPentatonic.body.error.code, 'BAD_SETTINGS');
+  assert.equal(invalidCategoriesPentatonic.body.error.message, 'categories 含非法值');
+
+  const mixedScale = await postExercise('scale', { count: 5, categories: ['wusheng', 'qisheng'] });
+  assert.equal(mixedScale.status, 201);
+  assert.equal(mixedScale.body.questions.length, 5);
+  const wuNames = new Set(['宫调式（五声）', '商调式（五声）', '角调式（五声）', '徵调式（五声）', '羽调式（五声）']);
+  const qiNames = new Set(['（清乐）', '（雅乐）', '（燕乐）']);
+  for (const q of mixedScale.body.questions) {
+    assert.equal(q.prompt.type, 'scale');
+    const isWu = [...wuNames].some(n => q.prompt.name.endsWith(n));
+    const isQi = [...qiNames].some(n => q.prompt.name.endsWith(n));
+    assert.ok(isWu || isQi, '题名非法 ' + q.prompt.name);
+    assert.equal(q.answer.notes.length, isWu ? 11 : 15);
+  }
+
   const invalidCount = await postExercise('scale', { count: 3 });
   assert.equal(invalidCount.status, 400);
   assert.equal(invalidCount.body.error.code, 'BAD_SETTINGS');

@@ -149,9 +149,29 @@ const MODE_SEQS = {
   '伊奥利亚调式': [0, 2, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 2, 0],
   '洛克里亚调式': [0, 1, 3, 5, 6, 8, 10, 0, 10, 8, 6, 5, 3, 1, 0],
 };
-const PENTA_SEQS = {
-  '五声音阶(大调)': [0, 2, 4, 7, 9, 0, 9, 7, 4, 2, 0],
-  '五声音阶(小调)': [0, 3, 5, 7, 10, 0, 10, 7, 5, 3, 0],
+const WUSHENG_SEQS = {
+  '宫调式（五声）': [0, 2, 4, 7, 9, 0, 9, 7, 4, 2, 0],
+  '商调式（五声）': [0, 2, 5, 7, 10, 0, 10, 7, 5, 2, 0],
+  '角调式（五声）': [0, 3, 5, 8, 10, 0, 10, 8, 5, 3, 0],
+  '徵调式（五声）': [0, 2, 5, 7, 9, 0, 9, 7, 5, 2, 0],
+  '羽调式（五声）': [0, 3, 5, 7, 10, 0, 10, 7, 5, 3, 0],
+};
+const QISHENG_SEQS = {
+  '宫调式（清乐）': [0, 2, 4, 5, 7, 9, 11, 0, 11, 9, 7, 5, 4, 2, 0],
+  '商调式（清乐）': [0, 2, 3, 5, 7, 9, 10, 0, 10, 9, 7, 5, 3, 2, 0],
+  '角调式（清乐）': [0, 1, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 1, 0],
+  '徵调式（清乐）': [0, 2, 4, 5, 7, 9, 10, 0, 10, 9, 7, 5, 4, 2, 0],
+  '羽调式（清乐）': [0, 2, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 2, 0],
+  '宫调式（雅乐）': [0, 2, 4, 6, 7, 9, 11, 0, 11, 9, 7, 6, 4, 2, 0],
+  '商调式（雅乐）': [0, 2, 4, 5, 7, 9, 10, 0, 10, 9, 7, 5, 4, 2, 0],
+  '角调式（雅乐）': [0, 2, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 2, 0],
+  '徵调式（雅乐）': [0, 2, 4, 5, 7, 9, 11, 0, 11, 9, 7, 5, 4, 2, 0],
+  '羽调式（雅乐）': [0, 2, 3, 5, 7, 9, 10, 0, 10, 9, 7, 5, 3, 2, 0],
+  '宫调式（燕乐）': [0, 2, 4, 5, 7, 9, 10, 0, 10, 9, 7, 5, 4, 2, 0],
+  '商调式（燕乐）': [0, 2, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 2, 0],
+  '角调式（燕乐）': [0, 1, 3, 5, 6, 8, 10, 0, 10, 8, 6, 5, 3, 1, 0],
+  '徵调式（燕乐）': [0, 2, 4, 5, 7, 9, 11, 0, 11, 9, 7, 5, 4, 2, 0],
+  '羽调式（燕乐）': [0, 2, 3, 5, 7, 9, 10, 0, 10, 9, 7, 5, 3, 2, 0],
 };
 
 function rootOfName(name) {
@@ -159,7 +179,7 @@ function rootOfName(name) {
 }
 
 test('scale 出题：全类与各类序列严格符合契约', () => {
-  assert.deepEqual(SCALE_CATEGORIES, ['major', 'naturalMinor', 'harmonicMinor', 'melodicMinor', 'modes', 'pentatonic']);
+  assert.deepEqual(SCALE_CATEGORIES, ['major', 'naturalMinor', 'harmonicMinor', 'melodicMinor', 'modes', 'wusheng', 'qisheng']);
   const all = generateScaleQuestions(20);
   assert.equal(all.length, 20);
   assert.equal(new Set(all.map(q => q.prompt.name)).size, 20);
@@ -204,16 +224,34 @@ test('scale 出题：全类与各类序列严格符合契约', () => {
     assert.deepEqual(q.answer.notes.map(pitchToPc), seq.map(pc => mod12(pitchToPc(root) + pc)));
   }
   assert.equal(modeNames.size, 7);
-  const pentas = generateScaleQuestions(24, ['pentatonic']);
-  assert.equal(pentas.length, 24);
-  for (const q of pentas) {
+  const wusheng = generateScaleQuestions(60, ['wusheng']);
+  assert.equal(wusheng.length, 60);
+  const wuNames = new Set();
+  for (const q of wusheng) {
     const root = rootOfName(q.prompt.name);
     assert.ok(root, '无法解析根音: ' + q.prompt.name);
     const name = q.prompt.name.slice(root.name.length + 1);
-    const seq = PENTA_SEQS[name];
-    assert.ok(seq, '未知五声 ' + name);
+    const seq = WUSHENG_SEQS[name];
+    assert.ok(seq, '未知五声调式 ' + name);
+    wuNames.add(name);
+    assert.equal(q.answer.notes.length, 11);
     assert.deepEqual(q.answer.notes.map(pitchToPc), seq.map(pc => mod12(pitchToPc(root) + pc)));
   }
+  assert.equal(wuNames.size, 5);
+  const qisheng = generateScaleQuestions(180, ['qisheng']);
+  assert.equal(qisheng.length, 180);
+  const qiNames = new Set();
+  for (const q of qisheng) {
+    const root = rootOfName(q.prompt.name);
+    assert.ok(root, '无法解析根音: ' + q.prompt.name);
+    const name = q.prompt.name.slice(root.name.length + 1);
+    const seq = QISHENG_SEQS[name];
+    assert.ok(seq, '未知七声调式 ' + name);
+    qiNames.add(name);
+    assert.equal(q.answer.notes.length, 15);
+    assert.deepEqual(q.answer.notes.map(pitchToPc), seq.map(pc => mod12(pitchToPc(root) + pc)));
+  }
+  assert.equal(qiNames.size, 15);
   assert.deepEqual(generateScaleQuestions(5, []), []);
 });
 

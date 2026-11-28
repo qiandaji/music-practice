@@ -28,7 +28,7 @@ export const CHORD_QUALITIES = [
   { suffix: '°7', nameZh: '减七', pcs: [0, 3, 6, 9], tones: [[1, 0], [3, -1], [5, -1], [7, -2]] },
 ];
 
-export const SCALE_CATEGORIES = ['major', 'naturalMinor', 'harmonicMinor', 'melodicMinor', 'modes', 'pentatonic'];
+export const SCALE_CATEGORIES = ['major', 'naturalMinor', 'harmonicMinor', 'melodicMinor', 'modes', 'wusheng', 'qisheng'];
 
 export function mod12(n) {
   return ((n % 12) + 12) % 12;
@@ -269,9 +269,29 @@ const SCALE_MODES = [
   { name: '伊奥利亚调式', seq: [0, 2, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 2, 0] },
   { name: '洛克里亚调式', seq: [0, 1, 3, 5, 6, 8, 10, 0, 10, 8, 6, 5, 3, 1, 0] },
 ];
-const SCALE_PENTATONICS = [
-  { name: '五声音阶(大调)', seq: [0, 2, 4, 7, 9, 0, 9, 7, 4, 2, 0] },
-  { name: '五声音阶(小调)', seq: [0, 3, 5, 7, 10, 0, 10, 7, 5, 3, 0] },
+const SCALE_WUSHENG = [
+  { name: '宫调式（五声）', seq: [0, 2, 4, 7, 9, 0, 9, 7, 4, 2, 0] },
+  { name: '商调式（五声）', seq: [0, 2, 5, 7, 10, 0, 10, 7, 5, 2, 0] },
+  { name: '角调式（五声）', seq: [0, 3, 5, 8, 10, 0, 10, 8, 5, 3, 0] },
+  { name: '徵调式（五声）', seq: [0, 2, 5, 7, 9, 0, 9, 7, 5, 2, 0] },
+  { name: '羽调式（五声）', seq: [0, 3, 5, 7, 10, 0, 10, 7, 5, 3, 0] },
+];
+const SCALE_QISHENG = [
+  { name: '宫调式（清乐）', seq: [0, 2, 4, 5, 7, 9, 11, 0, 11, 9, 7, 5, 4, 2, 0] },
+  { name: '商调式（清乐）', seq: [0, 2, 3, 5, 7, 9, 10, 0, 10, 9, 7, 5, 3, 2, 0] },
+  { name: '角调式（清乐）', seq: [0, 1, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 1, 0] },
+  { name: '徵调式（清乐）', seq: [0, 2, 4, 5, 7, 9, 10, 0, 10, 9, 7, 5, 4, 2, 0] },
+  { name: '羽调式（清乐）', seq: [0, 2, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 2, 0] },
+  { name: '宫调式（雅乐）', seq: [0, 2, 4, 6, 7, 9, 11, 0, 11, 9, 7, 6, 4, 2, 0] },
+  { name: '商调式（雅乐）', seq: [0, 2, 4, 5, 7, 9, 10, 0, 10, 9, 7, 5, 4, 2, 0] },
+  { name: '角调式（雅乐）', seq: [0, 2, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 2, 0] },
+  { name: '徵调式（雅乐）', seq: [0, 2, 4, 5, 7, 9, 11, 0, 11, 9, 7, 5, 4, 2, 0] },
+  { name: '羽调式（雅乐）', seq: [0, 2, 3, 5, 7, 9, 10, 0, 10, 9, 7, 5, 3, 2, 0] },
+  { name: '宫调式（燕乐）', seq: [0, 2, 4, 5, 7, 9, 10, 0, 10, 9, 7, 5, 4, 2, 0] },
+  { name: '商调式（燕乐）', seq: [0, 2, 3, 5, 7, 8, 10, 0, 10, 8, 7, 5, 3, 2, 0] },
+  { name: '角调式（燕乐）', seq: [0, 1, 3, 5, 6, 8, 10, 0, 10, 8, 6, 5, 3, 1, 0] },
+  { name: '徵调式（燕乐）', seq: [0, 2, 4, 5, 7, 9, 11, 0, 11, 9, 7, 5, 4, 2, 0] },
+  { name: '羽调式（燕乐）', seq: [0, 2, 3, 5, 7, 9, 10, 0, 10, 9, 7, 5, 3, 2, 0] },
 ];
 
 function scaleItems(categories) {
@@ -279,8 +299,10 @@ function scaleItems(categories) {
   for (const cat of categories) {
     if (cat === 'modes') {
       for (const m of SCALE_MODES) items.push({ cat, name: m.name, seq: m.seq });
-    } else if (cat === 'pentatonic') {
-      for (const m of SCALE_PENTATONICS) items.push({ cat, name: m.name, seq: m.seq });
+    } else if (cat === 'wusheng') {
+      for (const m of SCALE_WUSHENG) items.push({ cat, name: m.name, seq: m.seq });
+    } else if (cat === 'qisheng') {
+      for (const m of SCALE_QISHENG) items.push({ cat, name: m.name, seq: m.seq });
     } else {
       items.push({ cat, name: SCALE_NAMED[cat].name, seq: SCALE_NAMED[cat].seq });
     }
