@@ -1,0 +1,60 @@
+// 契约 §6 全部端点封装：fetch + credentials，错误统一抛出 {error:{code,message}} 中的 message
+let onUserUnauthorized = null
+let onAdminUnauthorized = null
+
+export function setUnauthorizedHandlers({ user, admin }) {
+  onUserUnauthorized = user
+  onAdminUnauthorized = admin
+}
+
+async function request(path, { method = 'GET', body } = {}) {
+  const opts = { method, credentials: 'same-origin', headers: {} }
+  if (body !== undefined) {
+    opts.headers['Content-Type'] = 'application/json'
+    opts.body = JSON.stringify(body)
+  }
+  const res = await fetch(path, opts)
+  let data = null
+  try {
+    data = await res.json()
+  } catch (e) {
+    data = null
+  }
+  if (!res.ok) {
+    const code = data && data.error && data.error.code ? data.error.code : 'REQUEST_FAILED'
+    const message = data && data.error && data.error.message ? data.error.message : '请求失败，请稍后重试'
+    if (res.status === 401) {
+      if (path.startsWith('/api/admin/')) {
+        if (path !== '/api/admin/login' && onAdminUnauthorized) onAdminUnauthorized()
+      } else if (path !== '/api/auth/login' && path !== '/api/auth/register' && onUserUnauthorized) {
+        onUserUnauthorized()
+      }
+    }
+    const err = new Error(message)
+    err.code = code
+    throw err
+  }
+  return data
+}
+
+export const api = {
+  health: () => request('/api/health'),
+  register: (username, password, inviteCode) =>
+    request('/api/auth/register', { method: 'POST', body: { username, password, inviteCode } }),
+  login: (username, password) =>
+    request('/api/auth/login', { method: 'POST', body: { username, password } }),
+  logout: () => request('/api/auth/logout', { method: 'POST' }),
+  me: () => request('/api/auth/me'),
+  adminLogin: (password) => request('/api/admin/login', { method: 'POST', body: { password } }),
+  adminLogout: () => request('/api/admin/logout', { method: 'POST' }),
+  adminInviteCodes: () => request('/api/admin/invite-codes'),
+  adminCreateInviteCode: (maxUses, expiresAt) =>
+    request('/api/admin/invite-codes', { method: 'POST', body: { maxUses, expiresAt } }),
+  adminDeleteInviteCode: (id) => request('/api/admin/invite-codes/' + id, { method: 'DELETE' }),
+  adminStats: () => request('/api/admin/stats'),
+  adminUserExercises: (userId) => request('/api/admin/stats/' + userId),
+  createExercise: (mode, settings) =>
+    request('/api/exercises', { method: 'POST', body: { mode, settings } }),
+  completeExercise: (token, answers, durationMs) =>
+    request('/api/exercises/complete', { method: 'POST', body: { token, answers, durationMs } }),
+}

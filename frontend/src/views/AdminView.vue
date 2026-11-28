@@ -1,0 +1,245 @@
+<template>
+  <div class="page">
+    <el-card v-if="!store.isAdmin">
+      <template #header><b>管理员登录</b></template>
+      <el-form label-width="80px" style="max-width: 360px">
+        <el-form-item label="管理员密码">
+          <el-input v-model="adminPassword" type="password" show-password @keyup.enter="login" />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" :loading="loginLoading" @click="login">登录</el-button>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <template v-else>
+      <el-tabs v-model="tab">
+        <el-tab-pane label="邀请码管理" name="invites">
+          <el-card>
+            <div class="row-between">
+              <b>生成邀请码</b>
+              <div>
+                <el-input-number v-model="maxUses" :min="1" :max="10000" />
+                <span style="margin-left:8px">最大使用次数</span>
+              </div>
+              <div>
+                <el-date-picker
+                  v-model="expiresPicker"
+                  type="datetime"
+                  placeholder="过期时间（可选）"
+                  value-format="x"
+                />
+                <span style="margin-left:8px">留空则永久</span>
+              </div>
+              <el-button type="primary" :loading="loading" @click="createCode">生成</el-button>
+            </div>
+            <el-table :data="codes" style="margin-top:16px" border>
+              <el-table-column prop="code" label="邀请码" min-width="200" />
+              <el-table-column prop="maxUses" label="最大使用" width="100" />
+              <el-table-column prop="usedCount" label="已用" width="80" />
+              <el-table-column label="过期时间" min-width="180">
+                <template #default="{ row }">{{ fmtTime(row.expiresAt) }}</template>
+              </el-table-column>
+              <el-table-column label="创建时间" min-width="180">
+                <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
+              </el-table-column>
+              <el-table-column label="操作" width="90">
+                <template #default="{ row }">
+                  <el-button size="small" type="danger" @click="deleteCode(row)">删除</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </el-card>
+        </el-tab-pane>
+
+        <el-tab-pane label="用户统计" name="users">
+          <el-card>
+            <el-table :data="users" border @row-click="openUser">
+              <el-table-column prop="id" label="ID" width="70" />
+              <el-table-column prop="username" label="用户名" min-width="120" />
+              <el-table-column label="创建时间" min-width="170">
+                <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
+              </el-table-column>
+              <el-table-column label="练习时长" width="110">
+                <template #default="{ row }">{{ fmtDuration(row.totalDurationMs) }}</template>
+              </el-table-column>
+              <el-table-column label="音符总数" width="90" prop="totalNotes" />
+              <el-table-column label="正确音符" width="90" prop="correctNotes" />
+              <el-table-column label="准确率" width="100">
+                <template #default="{ row }">{{ row.accuracy == null ? '—' : (row.accuracy * 100).toFixed(1) + '%' }}</template>
+              </el-table-column>
+              <el-table-column label="五线谱" width="100">
+                <template #default="{ row }">{{ modeCell(row.byMode?.staff) }}</template>
+              </el-table-column>
+              <el-table-column label="功能谱" width="100">
+                <template #default="{ row }">{{ modeCell(row.byMode?.chord) }}</template>
+              </el-table-column>
+              <el-table-column label="视奏" width="100">
+                <template #default="{ row }">{{ modeCell(row.byMode?.sight) }}</template>
+              </el-table-column>
+            </el-table>
+            <p class="hint" style="margin-top:8px">点击行查看该用户练习明细。</p>
+          </el-card>
+          <el-dialog v-model="userDialog" :title="detailUser ? detailUser.username + ' 的练习明细' : '练习明细'" width="80%">
+            <el-table :data="exercises" border>
+              <el-table-column prop="id" label="ID" width="70" />
+              <el-table-column label="模式" width="90">
+                <template #default="{ row }">{{ modeName(row.mode) }}</template>
+              </el-table-column>
+              <el-table-column label="设置" min-width="180">
+                <template #default="{ row }">{{ settingsText(row.settings) }}</template>
+              </el-table-column>
+              <el-table-column prop="totalNotes" label="音符总数" width="90" />
+              <el-table-column prop="correctNotes" label="正确音符" width="90" />
+              <el-table-column label="准确率" width="90">
+                <template #default="{ row }">{{ (row.correctNotes / (row.totalNotes || 1) * 100).toFixed(1) }}%</template>
+              </el-table-column>
+              <el-table-column label="时长" width="100">
+                <template #default="{ row }">{{ fmtDuration(row.durationMs) }}</template>
+              </el-table-column>
+              <el-table-column label="创建时间" min-width="170">
+                <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
+              </el-table-column>
+            </el-table>
+          </el-dialog>
+        </el-tab-pane>
+      </el-tabs>
+    </template>
+  </div>
+</template>
+
+<script setup>
+import { onMounted, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { api } from '../api.js'
+import { state as store } from '../store.js'
+
+const tab = ref('invites')
+const adminPassword = ref('')
+const loginLoading = ref(false)
+const loading = ref(false)
+const codes = ref([])
+const users = ref([])
+const maxUses = ref(10)
+const expiresPicker = ref(null)
+const userDialog = ref(false)
+const detailUser = ref(null)
+const exercises = ref([])
+
+function fmtTime(ms) {
+  if (!ms) return '永久'
+  const d = new Date(Number(ms))
+  const p = (n) => String(n).padStart(2, '0')
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
+}
+function fmtDuration(ms) {
+  if (!ms) return '0 秒'
+  const s = Math.round(ms / 1000)
+  return Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒'
+}
+function modeName(m) {
+  return m === 'staff' ? '五线谱' : m === 'chord' ? '功能谱' : m === 'sight' ? '视奏' : m
+}
+function modeCell(bm) {
+  if (!bm || !bm.totalNotes) return '—'
+  return (bm.accuracy * 100).toFixed(1) + '% · ' + Math.round(bm.durationMs / 1000) + 's'
+}
+function settingsText(s) {
+  if (!s) return ''
+  const parts = []
+  if (s.count != null) parts.push(s.count + ' 题')
+  if (s.tonic != null) parts.push(s.tonic)
+  if (s.mode != null) parts.push(s.mode === 'minor' ? '小调' : '大调')
+  if (s.measures != null) parts.push(s.measures + ' 小节')
+  return parts.join(' · ')
+}
+
+async function login() {
+  if (!adminPassword.value) {
+    ElMessage.warning('请输入管理员密码')
+    return
+  }
+  loginLoading.value = true
+  try {
+    await api.adminLogin(adminPassword.value)
+    store.isAdmin = true
+    adminPassword.value = ''
+    ElMessage.success('管理员登录成功')
+    loadInvites()
+    loadUsers()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    loginLoading.value = false
+  }
+}
+async function loadInvites() {
+  loading.value = true
+  try {
+    const data = await api.adminInviteCodes()
+    codes.value = data.codes || []
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    loading.value = false
+  }
+}
+async function loadUsers() {
+  try {
+    const data = await api.adminStats()
+    users.value = data.users || []
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+async function createCode() {
+  const payload = { maxUses: maxUses.value }
+  if (expiresPicker.value) payload.expiresAt = Number(expiresPicker.value)
+  else payload.expiresAt = null
+  loading.value = true
+  try {
+    await api.adminCreateInviteCode(payload.maxUses, payload.expiresAt)
+    ElMessage.success('邀请码已生成')
+    expiresPicker.value = null
+    await loadInvites()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    loading.value = false
+  }
+}
+async function deleteCode(row) {
+  try {
+    await ElMessageBox.confirm('确定删除邀请码 ' + row.code + ' 吗？', '删除确认', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await api.adminDeleteInviteCode(row.id)
+    ElMessage.success('已删除')
+    await loadInvites()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+async function openUser(row) {
+  try {
+    const data = await api.adminUserExercises(row.id)
+    detailUser.value = data.user
+    exercises.value = data.exercises || []
+    userDialog.value = true
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+onMounted(() => {
+  if (store.isAdmin) {
+    loadInvites()
+    loadUsers()
+  }
+})
+</script>
+
+<style scoped>
+.row-between { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+</style>

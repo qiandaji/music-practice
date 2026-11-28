@@ -1,0 +1,14 @@
+services:
+  music-practice:
+    build: .
+    container_name: music-practice
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - APP_NAME=五线谱练习
+      - PORT=8080
+      - ADMIN_PASSWORD=gudongmusic
+      # 部署后请修改管理员密码；也可用 SESSION_SECRET 固定会话密钥
