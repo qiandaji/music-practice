@@ -288,7 +288,7 @@ test('judgeChord：音级集合相等（无视八度/顺序/等音拼写）', ()
   assert.equal(judgeChord(c7, []), false);
 });
 
-test('judgeScale：长度须相等、逐位 step/alter 匹配（八度不限）', () => {
+test('judgeScale：长度须相等、逐位按音级(0-11)匹配（八度不限、等音等价）', () => {
   const expected = [
     { step: 'C', alter: 0, octave: 4 },
     { step: 'D', alter: 0, octave: 4 },
@@ -304,6 +304,8 @@ test('judgeScale：长度须相等、逐位 step/alter 匹配（八度不限）'
     { step: 'D', alter: 0, octave: 4 },
     { step: 'E', alter: -1, octave: 4 },
   ]), 1);
+  assert.equal(judgeScale([{ step: 'D', alter: -1, octave: 4 }], [{ step: 'C', alter: 1, octave: 4 }]), 1);
+  assert.equal(judgeScale([{ step: 'G', alter: 1, octave: 4 }], [{ step: 'A', alter: -1, octave: 4 }]), 1);
   assert.equal(judgeScale(expected, expected.slice(0, 2)), 0);
   assert.equal(judgeScale(expected, null), 0);
   assert.equal(judgeScale(expected, [
@@ -311,4 +313,23 @@ test('judgeScale：长度须相等、逐位 step/alter 匹配（八度不限）'
     { step: 'D', alter: 0, octave: 4 },
     { step: 'E', alter: 0, octave: 4 },
   ]), 3);
+});
+
+test('scale 拼写：按调号拼写升降号（bA 大调无 # 号，A 大调用 G# 不用 Ab）', () => {
+  const abMajor = generateScaleQuestions(12, ['major']).find(q => q.prompt.name === 'Ab 自然大调');
+  assert.ok(abMajor);
+  assert.deepEqual(abMajor.answer.notes.map(n => n.step + (n.alter > 0 ? '#' : n.alter < 0 ? 'b' : '')), [
+    'Ab', 'Bb', 'C', 'Db', 'Eb', 'F', 'G', 'Ab', 'G', 'F', 'Eb', 'Db', 'C', 'Bb', 'Ab',
+  ]);
+  assert.equal(abMajor.answer.notes.some(n => n.alter > 0), false);
+  const aMajor = generateScaleQuestions(12, ['major']).find(q => q.prompt.name === 'A 自然大调');
+  assert.ok(aMajor);
+  assert.deepEqual(aMajor.answer.notes.map(n => n.step + (n.alter > 0 ? '#' : n.alter < 0 ? 'b' : '')), [
+    'A', 'B', 'C#', 'D', 'E', 'F#', 'G#', 'A', 'G#', 'F#', 'E', 'D', 'C#', 'B', 'A',
+  ]);
+  const eMajor = generateScaleQuestions(12, ['major']).find(q => q.prompt.name === 'E 自然大调');
+  assert.ok(eMajor);
+  assert.deepEqual(eMajor.answer.notes.slice(0, 7).map(n => n.step + (n.alter > 0 ? '#' : n.alter < 0 ? 'b' : '')), [
+    'E', 'F#', 'G#', 'A', 'B', 'C#', 'D#',
+  ]);
 });

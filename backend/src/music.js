@@ -6,6 +6,16 @@ const PC_TABLE = [
   { step: 'A', alter: -1 }, { step: 'A', alter: 0 }, { step: 'B', alter: -1 }, { step: 'B', alter: 0 },
 ];
 const MAJOR_SCALE = [0, 2, 4, 5, 7, 9, 11];
+const SPELL_SHARP = [
+  { step: 'C', alter: 0 }, { step: 'C', alter: 1 }, { step: 'D', alter: 0 }, { step: 'D', alter: 1 },
+  { step: 'E', alter: 0 }, { step: 'F', alter: 0 }, { step: 'F', alter: 1 }, { step: 'G', alter: 0 },
+  { step: 'G', alter: 1 }, { step: 'A', alter: 0 }, { step: 'A', alter: 1 }, { step: 'B', alter: 0 },
+];
+const SPELL_FLAT = [
+  { step: 'C', alter: 0 }, { step: 'D', alter: -1 }, { step: 'D', alter: 0 }, { step: 'E', alter: -1 },
+  { step: 'E', alter: 0 }, { step: 'F', alter: 0 }, { step: 'G', alter: -1 }, { step: 'G', alter: 0 },
+  { step: 'A', alter: -1 }, { step: 'A', alter: 0 }, { step: 'B', alter: -1 }, { step: 'B', alter: 0 },
+];
 
 export const RANGE = { minMidi: 40, maxMidi: 84 };
 
@@ -294,6 +304,57 @@ const SCALE_QISHENG = [
   { name: '羽调式（燕乐）', seq: [0, 2, 3, 5, 7, 9, 10, 0, 10, 9, 7, 5, 3, 2, 0] },
 ];
 
+function spellPc(pc, preferFlat) {
+  return (preferFlat ? SPELL_FLAT : SPELL_SHARP)[pc];
+}
+
+function normalizeAlter(d) {
+  if (d > 6) d -= 12;
+  if (d < -6) d += 12;
+  return d;
+}
+
+const WUSHENG_META = {
+  '宫调式（五声）': { gongOffset: 0, asc: [0, 1, 2, 4, 5] },
+  '商调式（五声）': { gongOffset: 2, asc: [1, 2, 4, 5, 7] },
+  '角调式（五声）': { gongOffset: 4, asc: [2, 4, 5, 7, 8] },
+  '徵调式（五声）': { gongOffset: 7, asc: [4, 5, 7, 8, 9] },
+  '羽调式（五声）': { gongOffset: 9, asc: [5, 7, 8, 9, 11] },
+};
+
+function scaleNoteSpellings(root, item) {
+  const rootPc = mod12(LETTER_PC[root.step] + root.alter);
+  const rootIdx = LETTERS.indexOf(root.step);
+  const tonic = { step: root.step, alter: root.alter };
+  if (item.cat === 'wusheng') {
+    const meta = WUSHENG_META[item.name];
+    const gongPc = mod12(rootPc - meta.gongOffset);
+    const gong = spellPc(gongPc, root.alter <= 0);
+    const gongIdx = LETTERS.indexOf(gong.step);
+    const letterAt = (pos) => LETTERS[(gongIdx + pos) % 7];
+    const pitchAt = (pos) => mod12(gongPc + MAJOR_SCALE[pos % 7] + 12 * Math.floor(pos / 7));
+    const asc = meta.asc.map((pos) => {
+      const letter = letterAt(pos);
+      return { step: letter, alter: normalizeAlter(pitchAt(pos) - LETTER_PC[letter]) };
+    });
+    const desc = [...asc].reverse();
+    return [...asc, tonic, ...desc];
+  }
+  const ascPcs = item.seq.slice(0, 7);
+  const descPcs = item.seq.slice(8);
+  const ascLetters = ascPcs.map((_, i) => LETTERS[(rootIdx + i) % 7]);
+  const asc = ascPcs.map((off, i) => {
+    const letter = ascLetters[i];
+    return { step: letter, alter: normalizeAlter(mod12(rootPc + off) - LETTER_PC[letter]) };
+  });
+  const descLetters = [...ascLetters].reverse();
+  const desc = descPcs.map((off, i) => {
+    const letter = descLetters[i];
+    return { step: letter, alter: normalizeAlter(mod12(rootPc + off) - LETTER_PC[letter]) };
+  });
+  return [...asc, tonic, ...desc];
+}
+
 function scaleItems(categories) {
   const items = [];
   for (const cat of categories) {
@@ -318,8 +379,7 @@ export function generateScaleQuestions(count, categories = null, rng = Math.rand
     for (const item of items) all.push({ root, item });
   }
   return sampleItems(count, all, rng, ({ root, item }, id) => {
-    const rootPc = mod12(LETTER_PC[root.step] + root.alter);
-    const notes = item.seq.map(pc => ({ ...PC_TABLE[mod12(rootPc + pc)], octave: 4 }));
+    const notes = scaleNoteSpellings(root, item).map(p => ({ ...p, octave: 4 }));
     return {
       id,
       prompt: { type: 'scale', name: root.name + ' ' + item.name },
@@ -353,7 +413,7 @@ export function judgeScale(expectedNotes, notes) {
   let correct = 0;
   for (let i = 0; i < expectedNotes.length; i++) {
     const n = notes[i];
-    if (isPitch(n) && n.step === expectedNotes[i].step && n.alter === expectedNotes[i].alter) correct++;
+    if (isPitch(n) && pitchToPc(n) === pitchToPc(expectedNotes[i])) correct++;
   }
   return correct;
 }

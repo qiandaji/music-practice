@@ -212,7 +212,7 @@ function judge() {
   const got = playedMidis.value.map(midiToPitch)
   let correctNotes = 0
   for (let i = 0; i < expect.length; i++) {
-    if (i < got.length && pitchClassKey(got[i]) === pitchClassKey(expect[i])) correctNotes++
+    if (i < got.length && pitchToPc(got[i]) === pitchToPc(expect[i])) correctNotes++
   }
   const ok = got.length === expect.length && correctNotes === expect.length
   feedback.value = {
