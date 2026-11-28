@@ -189,6 +189,26 @@ function advancedDoubleChord(n, rng) {
   return { midis, key: n + ':' + midis.join(',') };
 }
 
+function entryChord(rng) {
+  const root = CHORD_ROOTS[Math.floor(rng() * CHORD_ROOTS.length)];
+  const quality = CHORD_QUALITIES[Math.floor(rng() * CHORD_QUALITIES.length)];
+  const tones = chordTones(root, quality);
+  const rootPc = mod12(LETTER_PC[root.step] + root.alter);
+  const offsets = tones.map((t) => mod12(mod12(LETTER_PC[t.step] + t.alter) - rootPc));
+  const span = Math.max(...offsets);
+  const range = STAFF_RANGES.entry;
+  const lo = range.min;
+  const hi = range.max - span;
+  const first = lo + mod12(rootPc - lo);
+  const count = Math.floor((hi - first) / 12) + 1;
+  const rootMidi = first + 12 * Math.floor(rng() * count);
+  const midis = offsets.map((o) => rootMidi + o);
+  const notes = tones
+    .map((t, i) => ({ ...t, octave: (midis[i] - (LETTER_PC[t.step] + t.alter)) / 12 - 1 }))
+    .sort((a, b) => pitchToMidi(a) - pitchToMidi(b));
+  return { midis: midis.sort((a, b) => a - b), notes };
+}
+
 export function generateStaffQuestions(count, difficulty = 'basic', rng = Math.random) {
   const seen = new Set();
   const questions = [];
@@ -199,6 +219,16 @@ export function generateStaffQuestions(count, difficulty = 'basic', rng = Math.r
       if (seen.has(key)) continue;
       seen.add(key);
       const notes = midis.map(midiToPitch);
+      questions.push({
+        id: questions.length,
+        prompt: { type: 'chord', notes },
+        answer: { notes },
+      });
+    } else if (difficulty === 'entry' && rng() < 0.5) {
+      const { midis, notes } = entryChord(rng);
+      const key = 'chord:' + midis.join(',');
+      if (seen.has(key)) continue;
+      seen.add(key);
       questions.push({
         id: questions.length,
         prompt: { type: 'chord', notes },

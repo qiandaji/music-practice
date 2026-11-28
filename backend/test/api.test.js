@@ -375,10 +375,19 @@ test('修改密码与 staff 难度', async (t) => {
 
   const entry = await postExercise({ count: 5, difficulty: 'entry' });
   assert.equal(entry.status, 201);
+  assert.equal(entry.body.questions.length, 5);
   for (const q of entry.body.questions) {
-    assert.equal(q.prompt.type, 'note');
-    const m = pitchToMidi(q.prompt.pitch);
-    assert.ok(m >= 53 && m <= 89, 'entry 越界 ' + m);
+    if (q.prompt.type === 'note') {
+      const m = pitchToMidi(q.prompt.pitch);
+      assert.ok(m >= 53 && m <= 89, 'entry 越界 ' + m);
+    } else {
+      assert.equal(q.prompt.type, 'chord');
+      const n = q.prompt.notes.length;
+      assert.ok(n >= 3 && n <= 4, 'entry 和弦音数越界 ' + n);
+      const mids = q.prompt.notes.map(pitchToMidi);
+      assert.ok(mids.every(m => m >= 53 && m <= 89), 'entry chord midi 越界 ' + mids);
+      assert.deepEqual(q.answer.notes, q.prompt.notes);
+    }
   }
 
   const advanced = await postExercise({ count: 5, difficulty: 'advanced' });

@@ -74,8 +74,8 @@ test('staff 出题：范围、去重、谱号、数量', () => {
   }
 });
 
-test('staff 难度：basic/entry 单音范围、advanced 4–10 音和弦', () => {
-  for (const [difficulty, min, max] of [['basic', 59, 84], ['entry', 53, 89]]) {
+test('staff 难度：basic 单音范围、entry 单音+和弦(≤4音)、advanced 4–10 音和弦', () => {
+  for (const [difficulty, min, max] of [['basic', 59, 84]]) {
     const qs = generateStaffQuestions(20, difficulty);
     assert.equal(qs.length, 20);
     const mids = qs.map(q => pitchToMidi(q.prompt.pitch));
@@ -88,6 +88,28 @@ test('staff 难度：basic/entry 单音范围、advanced 4–10 音和弦', () =
       assert.deepEqual(q.answer.notes, [q.prompt.pitch]);
     }
   }
+  const entry = generateStaffQuestions(20, 'entry', lcg(7));
+  assert.equal(entry.length, 20);
+  const entryTypes = new Set();
+  for (const q of entry) {
+    entryTypes.add(q.prompt.type);
+    if (q.prompt.type === 'note') {
+      const m = pitchToMidi(q.prompt.pitch);
+      assert.ok(m >= 53 && m <= 89, 'entry note midi 越界 ' + m);
+      assert.equal(q.prompt.clef, m >= 60 ? 'treble' : 'bass');
+      assert.deepEqual(q.answer.notes, [q.prompt.pitch]);
+    } else {
+      assert.equal(q.prompt.type, 'chord');
+      assert.ok(!('clef' in q.prompt), 'entry chord 不应携带 clef');
+      const n = q.prompt.notes.length;
+      assert.ok(n >= 3 && n <= 4, 'entry 和弦音数越界 ' + n);
+      assert.deepEqual(q.answer.notes, q.prompt.notes);
+      const qmids = q.prompt.notes.map(pitchToMidi);
+      assert.ok(qmids.every(m => m >= 53 && m <= 89), 'entry chord midi 越界 ' + qmids);
+      assert.ok(qmids.every((m, i) => i === 0 || m > qmids[i - 1]), 'entry chord 未按音高升序');
+    }
+  }
+  assert.ok(entryTypes.has('note') && entryTypes.has('chord'), 'entry 应同时含单音与和弦');
   const qs = generateStaffQuestions(20, 'advanced', lcg(42));
   assert.equal(qs.length, 20);
   const keys = new Set();

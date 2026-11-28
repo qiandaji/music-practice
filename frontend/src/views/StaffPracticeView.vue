@@ -94,7 +94,7 @@ const canSubmit = computed(() =>
 )
 const difficultyHint = computed(() => ({
   basic: '有临时升降记号，上加二线与下加二线之间，单音。',
-  entry: '有临时升降记号，上加五线与下加五线之间，单音。',
+  entry: '有临时升降记号，上加五线与下加五线之间，单音与和弦（最多 4 音）。',
   advanced: '有临时升降记号，上加五线与下加五线之间，和弦，4–10 音大谱表。',
 }[difficulty.value] || ''))
 const accuracyText = computed(() =>
