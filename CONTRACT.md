@@ -213,7 +213,7 @@ GET /api/health -> 200 {ok:true}（无需登录）
   · interval：难度 basic=7 个单音程（小二/大二/小三/大三/纯四/纯五/纯八度）、entry=12 个单音程（basic+三全音/小六/大六/小七/大七）、advanced=24 个（单+复音程九度～十五度）；低音=随机根音（CHORD_ROOTS 拼写），低音 midi lo 从 [60, 84-semitones] 等概率取（保证两音都在 C4–C6），高音 midi=lo+semitones；方向恒为上行（下方根音+上方音）。
   · triad：4 品质（大三/小三/减三/增三）×12 根音等概率；根音 midi lo∈[60,77]（最高音 lo+7≤84），音符=chordTones(root,quality) 按 lo 定八度。
   · seventh：5 品质（属七/大七/小七/半减七/减七）×12 根音等概率；根音 midi lo∈[60,74]（最高音 lo+10≤84），音符=chordTones(root,quality)。
-- prompt {type:'recognize', sub:'interval'|'triad'|'seventh', notes:[pitch...]}；answer：interval→{kind:'interval', intervalName:'大三度'}；triad/seventh→{kind:'chord', symbol:'C7', nameZh:'属七'}。
+- prompt {type:'recognize', sub:'interval'|'triad'|'seventh', notes:[pitch...], clef:'treble'|'bass'}；随机生成题恒为高音谱号 clef:'treble'，题库题按最低音 midi<60 取 'bass' 否则 'treble'（前端据此渲染谱号，缺省按 treble）。answer：interval→{kind:'interval', intervalName:'大三度'}；triad/seventh→{kind:'chord', symbol:'C7', nameZh:'属七'}。
 - 判定 judgeRecognize：interval=answer.intervalName 与题面推导名精确相等；chord=answer.symbol 与题面 symbol 精确相等（前端结构化输入产生的答案；后端仍做符号规范化，接受别名：△7≡maj7、ø7≡m7b5、°7≡dim7、°≡dim、+≡aug）。前端本地判定与后端一致。
 - 题库输入：{mode:'recognize', input:{type, notes:[pitch...]}}——音符数须与 type 匹配（2/3/4）、每音 midi∈[40,84]、严格升序无重复；后端 deriveRecognizeAnswer(notes) 自动推导：interval 按度数（字母距离 mod7+1）与半音数查 24 音程表；triad/seventh 按音级集合匹配 CHORD_QUALITIES（3 音匹配 4 个三和弦品质、4 音匹配 5 个七和弦品质），根音=最低音拼写；推导失败 400 BAD_QUESTION。教师不可覆盖答案（如需改答案请改音符）。
 
@@ -225,7 +225,7 @@ GET /api/health -> 200 {ok:true}（无需登录）
 - chord 自定义：{mode:'chord', input:{type:'custom', symbol, nameZh, pitchClasses:[{step,alter}...]}}——symbol 非空且≤16 字符、nameZh 非空且≤16 字符；pitchClasses 3..7 项，每项 step∈A–G、alter∈[-2,2]，音级号 0–11 去重后数量=项数（不允许重复音级）；prompt {type:'chord', symbol, nameZh}；answer {pitchClasses}。
 - scale：{mode:'scale', input:{rootName, category}}——rootName∈CHORD_ROOTS 名、category∈SCALE_CATEGORIES；按该根音+类别生成完整音阶题（与自由练习同逻辑）；prompt {type:'scale', name}；answer {notes}。
 - interval：{mode:'interval', input:{rootName, intervalName, direction}}——rootName∈CHORD_ROOTS 名、intervalName∈24 音程名、direction∈'up'|'down'；prompt {type:'interval', rootName, rootPc, intervalName, semitones, degree, direction}；answer {pitchClasses}（同 §7 interval）。
-- recognize：{mode:'recognize', input:{type:'interval'|'triad'|'seventh', notes:[pitch...]}}——校验与推导见 §7 recognize；prompt {type:'recognize', sub, notes}；answer {kind:'interval', intervalName} 或 {kind:'chord', symbol, nameZh}。
+- recognize：{mode:'recognize', input:{type:'interval'|'triad'|'seventh', notes:[pitch...]}}——校验与推导见 §7 recognize；prompt {type:'recognize', sub, notes, clef: 最低音 midi<60?'bass':'treble'}；answer {kind:'interval', intervalName} 或 {kind:'chord', symbol, nameZh}。
 
 ## 8. 前端要求（frontend 子代理范围）
 - 视图：注册（用户名+密码+邀请码）、登录、首页（5 张自由练习模式卡：五线谱/功能谱/音阶/音程/音程与和弦 + 教师布置区，见下）、五线谱练习、功能谱练习、音阶练习、音程练习、教师（见下）、管理员（密码登录；邀请码管理：列表/生成/删除，生成时可选 kind 学生/教师；教师管理 tab：教师列表/生成教师邀请码/设置使用期限与邀请码配额/删除教师；用户统计：总表+单用户明细+行内「清除统计」「删除用户」+表头「清空全部统计」，全部带确认弹窗）。
@@ -247,7 +247,7 @@ GET /api/health -> 200 {ok:true}（无需登录）
   ① 学生统计：本人学员列表（用户名/创建时间/练习时长/音符总数/正确音符/准确率/分模式列，同管理员统计形状）+ 点击行看该学员练习明细（GET /api/teacher/students/:id）。
   ② 练习布置：一个 scope 切换（全组默认 / 选择某学员个人）+ 当前 scope 布置项列表 + 添加项：可从题库勾选（kind='bank'，按模式过滤搜索）或新建方案项（kind='plan'，选择模式并填写对应 settings，校验同自由练习）；保存=PUT /api/teacher/assignments 整体替换该 scope。
   ③ 题库管理：全校共享题库列表（按模式筛选、显示题目标题/提示）+「添加题目」结构化表单（按模式切换表单字段，对应 §7 题库表单；staff 和弦需音符列表编辑器、chord 自定义需音级列表编辑器、recognize 用在线五线谱编辑器+MusicXML 上传，见下）+ 删除本人题目；POST 校验失败时展示后端返回的 message。
-  在线五线谱编辑器（recognize 出题用）：单谱表高音谱号、音域 C4–C6；点击谱面添加音符（纵向吸附到最近半音、横向可错开堆叠），点击已添加音符删除它，每个音符可切换升/降/还原记号（拼写影响推导结果）；仅允许 2–4 个音；编辑器实时用本地推导显示「音程：大三度」或「和弦：C7」预览；确认后以 {mode:'recognize', input:{type, notes}} 调 POST。
+  在线五线谱编辑器（recognize 出题用）：单谱表可切换高音谱号（音域 C4–C6）与低音谱号（音域 E2–C4），并提供「一键清空」按钮删除全部音符；点击谱面添加音符（纵向吸附到最近半音、横向可错开堆叠），点击已添加音符删除它，每个音符可切换升/降/还原记号（拼写影响推导结果）；仅允许 2–4 个音；编辑器实时用本地推导显示「音程：大三度」或「和弦：C7」预览；确认后以 {mode:'recognize', input:{type, notes}} 调 POST。
   MusicXML 上传：题库管理内「上传乐谱 XML」按钮→选择 .xml/.musicxml 文件→读取文本→POST /api/teacher/bank-questions/parse-xml→展示候选列表（音符、推导出的性质/标记、ok 状态）；教师勾选 ok=true 的候选项逐条 POST 入库；显示 skipped 数与 ok=false 的 reason。
   ④ 邀请码：本人生成学生码（maxUses/expiresAt 表单）、列表、删除；顶部显示剩余配额（inviteQuota）。
 - 首页教师布置区：学员（role='student'）且 GET /api/my/assignments 非空时，在 4 张自由练习卡上方显示「教师布置」区——plan 项渲染为按钮（模式名+关键设置摘要），点击进入对应练习视图并按 settings 直接出题；bank 项按模式分组渲染为按钮（显示题目标题），点击进入对应练习视图并携带 bankIds。教师本人也显示自己的组默认布置区（预览，可进练习）。

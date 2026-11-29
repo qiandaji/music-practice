@@ -646,9 +646,10 @@ test('recognize：题库推导、MusicXML 解析与练习统计', async (t) => {
 
   const n = (step, alter, octave) => ({ step, alter, octave });
   const bankCases = [
-    { type: 'interval', notes: [n('C', 0, 4), n('E', 0, 4)], want: { kind: 'interval', intervalName: '大三度' } },
-    { type: 'triad', notes: [n('C', 0, 4), n('E', 0, 4), n('G', 0, 4)], want: { kind: 'chord', symbol: 'C', nameZh: '大三' } },
-    { type: 'seventh', notes: [n('C', 0, 4), n('E', 0, 4), n('G', 0, 4), n('B', -1, 4)], want: { kind: 'chord', symbol: 'C7', nameZh: '属七' } },
+    { type: 'interval', notes: [n('C', 0, 4), n('E', 0, 4)], want: { kind: 'interval', intervalName: '大三度' }, wantClef: 'treble' },
+    { type: 'triad', notes: [n('C', 0, 4), n('E', 0, 4), n('G', 0, 4)], want: { kind: 'chord', symbol: 'C', nameZh: '大三' }, wantClef: 'treble' },
+    { type: 'seventh', notes: [n('C', 0, 4), n('E', 0, 4), n('G', 0, 4), n('B', -1, 4)], want: { kind: 'chord', symbol: 'C7', nameZh: '属七' }, wantClef: 'treble' },
+    { type: 'interval', notes: [n('E', 0, 2), n('C', 0, 3)], want: { kind: 'interval', intervalName: '小六度' }, wantClef: 'bass' },
   ];
   const bankIds = [];
   for (const c of bankCases) {
@@ -656,6 +657,7 @@ test('recognize：题库推导、MusicXML 解析与练习统计', async (t) => {
     assert.equal(r.status, 201, JSON.stringify(r.body));
     assert.deepEqual(r.body.question.answer, c.want);
     assert.equal(r.body.question.prompt.sub, c.type);
+    assert.equal(r.body.question.prompt.clef, c.wantClef);
     bankIds.push(r.body.question.id);
   }
   const badBank = await jpost('/api/teacher/bank-questions', teacher.header(), { mode: 'recognize', input: { type: 'triad', notes: [n('C', 0, 4), n('E', 0, 4), n('C', 0, 4)] } });

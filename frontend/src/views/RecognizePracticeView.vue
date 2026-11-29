@@ -34,7 +34,7 @@
           <el-tag v-if="feedback" :type="feedback.ok ? 'success' : 'danger'">{{ feedback.message }}</el-tag>
         </div>
         <p class="hint">听题面：单谱表高音谱号堆叠音符。</p>
-        <StaffDisplay mode="single" :notes="question.prompt.notes" />
+        <StaffDisplay mode="single" :notes="question.prompt.notes" :clef="question.prompt.clef || 'treble'" />
       </el-card>
       <el-card>
         <template v-if="sub === 'interval'">

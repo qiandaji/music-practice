@@ -102,7 +102,7 @@ export function parseMusicXml(xml) {
     };
     if (derived.ok) {
       candidate.answer = derived.answer;
-      candidate.prompt = { type: 'recognize', sub, notes: deduped };
+      candidate.prompt = { type: 'recognize', sub, notes: deduped, clef: pitchToMidi(deduped[0]) < 60 ? 'bass' : 'treble' };
     } else {
       candidate.answer = null;
       candidate.prompt = null;

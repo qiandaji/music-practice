@@ -824,7 +824,12 @@ export function buildBankQuestion(mode, input) {
     const derived = deriveRecognizeAnswer(input.notes);
     if (!derived.ok) throw bankError(derived.reason === 'CLUSTER_SIZE' ? 'recognize 音符数必须为 2、3 或 4' : 'recognize 无法推导该音符组合');
     return {
-      prompt: { type: 'recognize', sub: input.type, notes: input.notes },
+      prompt: {
+        type: 'recognize',
+        sub: input.type,
+        notes: input.notes,
+        clef: pitchToMidi(input.notes[0]) < 60 ? 'bass' : 'treble',
+      },
       answer: derived.answer,
     };
   }
