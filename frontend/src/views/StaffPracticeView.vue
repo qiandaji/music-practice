@@ -14,7 +14,7 @@
           </el-radio-group>
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" :loading="loading" @click="start">开始练习</el-button>
+          <el-button type="primary" :loading="loading" @click="start()">开始练习</el-button>
         </el-form-item>
       </el-form>
     </el-card>
@@ -57,8 +57,9 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '../api.js'
+import { pendingPreset } from '../store.js'
 import PianoKeyboard from '../components/PianoKeyboard.vue'
 import StaffDisplay from '../components/StaffDisplay.vue'
 import { pitchClassLabel, pitchClassKey, pitchToPc, midiToPitch, pitchToMidi } from '../music.js'
@@ -100,11 +101,12 @@ const durationText = computed(() => {
   return Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒'
 })
 
-async function start() {
+async function start(presetSettings) {
   clearAdvance()
   loading.value = true
   try {
-    const data = await api.createExercise('staff', { count: count.value, difficulty: difficulty.value })
+    const settings = presetSettings || { count: count.value, difficulty: difficulty.value }
+    const data = await api.createExercise('staff', settings)
     token.value = data.token
     questions.value = data.questions
     idx.value = 0
@@ -210,6 +212,13 @@ function again() {
   selectedMidi.value = null
   selectedMidis.value = []
 }
+onMounted(() => {
+  if (pendingPreset.staff) {
+    const p = pendingPreset.staff
+    pendingPreset.staff = null
+    start(p)
+  }
+})
 </script>
 
 <style scoped>

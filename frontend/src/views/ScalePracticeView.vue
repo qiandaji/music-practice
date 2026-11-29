@@ -7,7 +7,7 @@
           <el-input-number v-model="count" :min="5" :max="20" />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" :loading="loading" @click="start">开始练习</el-button>
+          <el-button type="primary" :loading="loading" @click="start()">开始练习</el-button>
         </el-form-item>
       </el-form>
       <div class="cat-block">
@@ -60,8 +60,9 @@
 </template>
 
 <script setup>
-import { computed, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api } from '../api.js'
+import { pendingPreset } from '../store.js'
 import PianoKeyboard from '../components/PianoKeyboard.vue'
 import { pitchClassLabel, pitchClassKey, pitchToPc, midiToPitch, pitchToMidi } from '../music.js'
 import { playNote } from '../audio.js'
@@ -117,8 +118,8 @@ function syncKeyStates() {
   keyStates.value = Object.fromEntries(playedMidis.value.map((m) => [m, 'selected']))
 }
 
-async function start() {
-  if (selectedCategories.value.length === 0) {
+async function start(presetSettings) {
+  if (!presetSettings && selectedCategories.value.length === 0) {
     ElMessage.warning('请至少选择一种音阶类别')
     return
   }
@@ -126,7 +127,8 @@ async function start() {
   clearPlayTimers()
   loading.value = true
   try {
-    const data = await api.createExercise('scale', { count: count.value, categories: selectedCategories.value })
+    const settings = presetSettings || { count: count.value, categories: selectedCategories.value }
+    const data = await api.createExercise('scale', settings)
     token.value = data.token
     questions.value = data.questions
     idx.value = 0
@@ -262,6 +264,13 @@ function again() {
   playedMidis.value = []
   keyStates.value = {}
 }
+onMounted(() => {
+  if (pendingPreset.scale) {
+    const p = pendingPreset.scale
+    pendingPreset.scale = null
+    start(p)
+  }
+})
 onUnmounted(() => {
   clearAdvance()
   clearPlayTimers()

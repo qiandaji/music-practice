@@ -5,6 +5,7 @@
       <template v-if="state.user">
         <span class="hint">你好，{{ state.user.username }}</span>
         <el-button size="small" @click="go('home')">首页</el-button>
+        <el-button v-if="state.user.role === 'teacher'" size="small" type="primary" @click="go('teacher')">教师管理</el-button>
         <el-button size="small" type="primary" plain @click="openPwdDialog">修改密码</el-button>
         <el-button size="small" @click="logout">退出登录</el-button>
       </template>
@@ -57,6 +58,7 @@ const views = {
   chord: defineAsyncComponent(() => import('./views/ChordPracticeView.vue')),
   scale: defineAsyncComponent(() => import('./views/ScalePracticeView.vue')),
   interval: defineAsyncComponent(() => import('./views/IntervalPracticeView.vue')),
+  teacher: defineAsyncComponent(() => import('./views/TeacherView.vue')),
   admin: defineAsyncComponent(() => import('./views/AdminView.vue')),
 }
 

@@ -19,29 +19,38 @@ pitch = { step: 'C'|'D'|'E'|'F'|'G'|'A'|'B', alter: 整数(-2..2)，octave: 整�
 音域：E2（{E,0,2}，MIDI 40）到 C6（{C,0,6}，MIDI 84）闭区间。
 
 ## 4. 数据模型（SQLite，WAL）
-users(id INTEGER PK, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, salt TEXT NOT NULL, created_at INTEGER NOT NULL)
-invite_codes(id INTEGER PK, code TEXT UNIQUE NOT NULL, max_uses INTEGER NOT NULL, used_count INTEGER NOT NULL DEFAULT 0, expires_at INTEGER, created_at INTEGER NOT NULL)
+users(id INTEGER PK, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'student' CHECK(role IN ('student','teacher')), teacher_id INTEGER NULL REFERENCES users(id), expires_at INTEGER NULL, invite_quota INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)
+invite_codes(id INTEGER PK, code TEXT UNIQUE NOT NULL, kind TEXT NOT NULL DEFAULT 'student' CHECK(kind IN ('student','teacher')), teacher_id INTEGER NULL REFERENCES users(id), max_uses INTEGER NOT NULL, used_count INTEGER NOT NULL DEFAULT 0, expires_at INTEGER, created_at INTEGER NOT NULL)
 exercises(id INTEGER PK, user_id INTEGER NOT NULL REFERENCES users(id), mode TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval')), settings TEXT NOT NULL, total_notes INTEGER NOT NULL, correct_notes INTEGER NOT NULL, duration_ms INTEGER NOT NULL, created_at INTEGER NOT NULL)
+bank_questions(id INTEGER PK, mode TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval')), prompt TEXT NOT NULL, answer TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'teacher', teacher_id INTEGER NULL REFERENCES users(id), created_at INTEGER NOT NULL)
+assignments(id INTEGER PK, teacher_id INTEGER NOT NULL REFERENCES users(id), student_id INTEGER NULL REFERENCES users(id), kind TEXT NOT NULL CHECK(kind IN ('plan','bank')), mode TEXT NULL, settings TEXT NULL, bank_question_id INTEGER NULL REFERENCES bank_questions(id), position INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)
 （管理员不落 users 表：密码走 ADMIN_PASSWORD，见 §5。）
+- 字段语义：users.role='student'|'teacher'；users.teacher_id=学员所属教师（学员才有，教师为 NULL）；users.expires_at=教师组使用期限（毫秒时间戳，NULL=永久；到期后该教师与其全部学员禁止登录/练习）；users.invite_quota=教师剩余可生成学生邀请码总数。
+- invite_codes.kind='student'|'teacher'；kind='student' 且由教师生成时 teacher_id=生成教师（注册后自动归属该教师）；管理员生成的 student 码 teacher_id=NULL；teacher 码由管理员生成、teacher_id=NULL。
+- assignments：kind='plan' 为练习方案项（mode+settings 必填，bank_question_id 为 NULL）；kind='bank' 为题库题单项（bank_question_id 必填，mode/settings 为 NULL）。student_id=NULL 表示全组默认；student_id=某学员表示该学员个人覆盖。学员生效项=个人项非空时用个人项，否则用组默认项。
+- 迁移：启动时对旧库做幂等迁移——PRAGMA table_info 检测缺列则 ALTER TABLE ADD COLUMN（users 加 role/teacher_id/expires_at/invite_quota，invite_codes 加 kind/teacher_id），并 CREATE TABLE IF NOT EXISTS bank_questions/assignments；数据保留。
 
 ## 5. 认证
 - 密码哈希：crypto.scryptSync(password, salt, 64)，salt 每用户 16 字节随机，存 hex。
-- 会话：cookie 格式 base64url(JSON).HMAC-SHA256(secret, payload)。用户 cookie 名 mp_session，payload {uid, exp}，TTL 30 天；管理员 cookie 名 mp_admin，payload {exp}，TTL 12 小时。
+- 会话：cookie 格式 base64url(JSON).HMAC-SHA256(secret, payload)。用户 cookie 名 mp_session，payload {uid, exp}，TTL 30 天；管理员 cookie 名 mp_admin，payload {exp}，TTL 12 小时。教师与学员共用 mp_session。
 - 会话密钥：优先环境变量 SESSION_SECRET，否则首次启动随机生成并持久化到 meta 表。
 - 管理员密码：ADMIN_PASSWORD 环境变量；未设置则随机生成并打印日志（沿用 score-library 行为）。管理员修改密码后持久化到 meta 表 admin_password，此后 meta 优先于 ADMIN_PASSWORD 环境变量。
 - 邀请码：服务端生成，8 位，字符集 ABCDEFGHJKLMNPQRSTUVWXYZ23456789（无易混淆字符），大写。
+- 角色与到期校验：requireUser 从 users 读 {id,username,role,teacher_id,expires_at}（学生另 JOIN 其教师的 expires_at）。role='teacher' 且自身 expires_at<=now → 403 ACCOUNT_EXPIRED（账号已过期）；role='student' 且所属教师 expires_at<=now → 403 GROUP_EXPIRED（教师组已过期）。login 与 requireUser 均执行该校验；管理员 mp_admin 不受影响。
+- requireTeacher = requireUser 后校验 req.user.role==='teacher'，否则 403 FORBIDDEN（需要教师身份）。
 
 ## 6. API 全量（前缀 /api，JSON；错误统一 {error:{code,message}}，message 中文）
 
 ### 认证
 POST /api/auth/register {username, password, inviteCode}
-  201 {user:{id,username}}；错误码：USERNAME_TAKEN / WEAK_PASSWORD(密码<6位) / INVALID_INVITE / INVITE_EXPIRED / INVITE_EXHAUSTED
-  username 2–24 字符。成功时邀请码 used_count+1，并自动登录（发 mp_session cookie）；
-  used_count+1 后若 >= max_uses，同一事务内物理删除该邀请码（自动清除已用尽的码）。
+  201 {user:{id,username,role}}；错误码：USERNAME_TAKEN / WEAK_PASSWORD(密码<6位) / INVALID_INVITE / INVITE_EXPIRED / INVITE_EXHAUSTED
+  username 2–24 字符。邀请码 kind='teacher' → 注册为教师（role='teacher'，teacher_id=NULL，invite_quota=0，expires_at=NULL）；
+  kind='student' → role='student'，teacher_id=该码的 teacher_id（管理员码为 NULL，即无教师归属）。
+  成功时邀请码 used_count+1，并自动登录（发 mp_session cookie）；used_count+1 后若 >= max_uses，同一事务内物理删除该邀请码。
 POST /api/auth/login {username, password}
-  200 {user:{id,username}} 并 set cookie；401 INVALID_CREDENTIALS
+  200 {user:{id,username,role}} 并 set cookie；401 INVALID_CREDENTIALS；403 ACCOUNT_EXPIRED（教师账号到期）/ GROUP_EXPIRED（学员所属教师组到期）
 POST /api/auth/logout -> 200 {ok:true}，清 cookie
-GET /api/auth/me -> 200 {user:{id,username}}；401 UNAUTHORIZED
+GET /api/auth/me -> 200 {user:{id,username,role}}；401 UNAUTHORIZED
 POST /api/auth/password {oldPassword,newPassword}（requireUser）
   200 {ok:true}；400 OLD_PASSWORD_WRONG(原密码错误) / 400 WEAK_PASSWORD(新密码<6位)
 
@@ -50,16 +59,43 @@ POST /api/admin/login {password} -> 200 {ok:true} 并 set cookie；401 INVALID_C
 POST /api/admin/logout -> 200 {ok:true}
 POST /api/admin/password {oldPassword,newPassword}（requireAdmin）
   200 {ok:true}；400 OLD_PASSWORD_WRONG / 400 WEAK_PASSWORD；新密码写入 meta 表 admin_password 并立即生效
-GET /api/admin/invite-codes -> 200 {codes:[{id,code,maxUses,usedCount,expiresAt,createdAt}]}（createdAt 倒序）；返回前自动物理删除 used_count>=max_uses 或已过期（expires_at<=now）的码
-POST /api/admin/invite-codes {maxUses, expiresAt} -> 201 {code:{id,code,maxUses,usedCount:0,expiresAt,createdAt}}
-  maxUses 整数 1..10000；expiresAt 为毫秒时间戳或 null（永不过期）。
+GET /api/admin/invite-codes -> 200 {codes:[{id,code,kind,teacherId,maxUses,usedCount,expiresAt,createdAt}]}（createdAt 倒序）；返回前自动物理删除 used_count>=max_uses 或已过期（expires_at<=now）的码
+POST /api/admin/invite-codes {maxUses, expiresAt, kind?} -> 201 {code:{id,code,kind,teacherId,maxUses,usedCount:0,expiresAt,createdAt}}
+  maxUses 整数 1..10000；expiresAt 为毫秒时间戳或 null（永不过期）；kind='student'|'teacher' 默认 'student'。kind='teacher' 的码注册为教师账号（teacher_id=NULL）；kind='student' 的码 teacher_id=NULL（无教师归属）。
 DELETE /api/admin/invite-codes/:id -> 200 {ok:true}（物理删除）
+GET /api/admin/teachers -> 200 {teachers:[{id,username,createdAt,expiresAt,inviteQuota,studentCount}]}
+  仅 role='teacher' 的用户；studentCount=名下学员数。
+PUT /api/admin/teachers/:teacherId {expiresAt, inviteQuota} -> 200 {teacher:{id,username,createdAt,expiresAt,inviteQuota,studentCount}}
+  expiresAt 为毫秒时间戳或 null（永久）；inviteQuota 整数 >=0（覆盖式设置累计可生成总数）；404 USER_NOT_FOUND（非教师）。
 DELETE /api/admin/users/:userId -> 200 {ok:true}（物理删除该用户及其全部练习记录）；404 USER_NOT_FOUND
+  删除教师时：同一事务内先 UPDATE users SET teacher_id=NULL WHERE teacher_id=该教师（学员解除归属），再删除该教师的 invite_codes/assignments（bank_questions 保留，source 不变），再删 users；练习记录保留学生记录仅随学生本人删除。
 DELETE /api/admin/users/:userId/exercises -> 200 {ok:true, deleted:N}（清除该用户统计，保留账号）；404 USER_NOT_FOUND
 DELETE /api/admin/stats -> 200 {ok:true, deleted:N}（清空全部用户统计）
-GET /api/admin/stats -> 200 {users:[{id,username,createdAt,totalDurationMs,totalNotes,correctNotes,accuracy,byMode:{staff:{totalNotes,correctNotes,accuracy,durationMs}|null,chord:{...}|null,scale:{...}|null,interval:{...}|null}}]}
-  仅统计已完成练习；accuracy = correctNotes/totalNotes（0~1，无数据为 null）；byMode 中无该模式数据为 null。
-GET /api/admin/stats/:userId -> 200 {user:{id,username},exercises:[{id,mode,settings,totalNotes,correctNotes,durationMs,createdAt}]}（最近 200 条，倒序）
+GET /api/admin/stats -> 200 {users:[{id,username,role,teacherId,expiresAt,inviteQuota,createdAt,totalDurationMs,totalNotes,correctNotes,accuracy,byMode:{staff:{totalNotes,correctNotes,accuracy,durationMs}|null,chord:{...}|null,scale:{...}|null,interval:{...}|null}}]}
+  仅统计已完成练习；accuracy = correctNotes/totalNotes（0~1，无数据为 null）；byMode 中无该模式数据为 null。expiresAt/inviteQuota 仅教师行有值（学员行 null/0）。
+GET /api/admin/stats/:userId -> 200 {user:{id,username,role,teacherId},exercises:[{id,mode,settings,totalNotes,correctNotes,durationMs,createdAt}]}（最近 200 条，倒序）
+DELETE /api/admin/bank-questions/:id -> 200 {ok:true}；404 QUESTION_NOT_FOUND
+
+### 教师（requireTeacher 中间件，校验 mp_session 且 role='teacher'）
+GET /api/teacher/invite-codes -> 200 {codes:[{id,code,maxUses,usedCount,expiresAt,createdAt}]}（本人生成的学生码，createdAt 倒序）
+POST /api/teacher/invite-codes {maxUses, expiresAt} -> 201 {code:{id,code,maxUses,usedCount:0,expiresAt,createdAt},inviteQuota:剩余数}
+  maxUses 1..10000；expiresAt 毫秒时间戳或 null。生成前检查本人 invite_quota>0，否则 403 QUOTA_EXCEEDED；成功同事务内 invite_quota-1；码 kind='student'、teacher_id=本人。
+DELETE /api/teacher/invite-codes/:id -> 200 {ok:true,inviteQuota:剩余数}（仅本人码；若 used_count=0，同事务返还 1 配额）；404 NOT_FOUND
+GET /api/teacher/students -> 200 {students:[{id,username,createdAt,totalDurationMs,totalNotes,correctNotes,accuracy,byMode:{...同 admin 形状}}]}（仅本人学员，按 username 排序）
+GET /api/teacher/students/:studentId -> 200 {user:{id,username},exercises:[...]}（仅本人学员）；404 NOT_FOUND
+GET /api/teacher/assignments?studentId= -> 200 {group:{items:[...]}, personal:{items:[...]}}
+  不传 studentId：只返回 group（personal 为 []）。items 形状：plan 项 {id,kind:'plan',mode,settings:{...}}；bank 项 {id,kind:'bank',bankQuestionId,mode,prompt:{...}}（mode/prompt 由 bank_questions 联表带出，供前端显示标题）。
+PUT /api/teacher/assignments {scope:'group'} | {scope:'student', studentId} body {items:[{kind:'plan',mode,settings}|{kind:'bank',bankQuestionId}]}
+  200 {ok:true}；同事务先 DELETE 该 scope 全部旧项（group: student_id IS NULL；student: student_id=studentId）再按顺序 INSERT；
+  校验：scope='student' 时 studentId 必须是本人学员（404）；plan 项 mode/settings 按 §6 练习 settings 校验（不含 bankIds）；bank 项 bankQuestionId 必须存在（400 QUESTION_NOT_FOUND）。
+GET /api/teacher/bank-questions -> 200 {questions:[{id,mode,prompt:{...},answer:{...},source,teacherId,createdAt}]}（全校共享，全部教师可见，createdAt 倒序）
+POST /api/teacher/bank-questions {mode, input:{...}} -> 201 {question:{id,mode,prompt:{...},answer:{...},source:'teacher',teacherId,createdAt}}
+  结构化表单校验与答案计算见 §7「题库表单」。source='teacher'、teacher_id=本人；校验失败 400 BAD_QUESTION（message 说明具体字段）。
+DELETE /api/teacher/bank-questions/:id -> 200 {ok:true}（仅本人创建，source='teacher' 且 teacher_id=本人）；404 QUESTION_NOT_FOUND
+
+### 学生布置（requireUser）
+GET /api/my/assignments -> 200 {items:[...]}
+  生效项=本人个人项（student_id=本人）非空时用个人项，否则用本人教师（teacher_id）的组默认项；无教师时 []。items 形状同上（plan/bank）。
 
 ### 练习（requireUser）
 POST /api/exercises {mode:'staff'|'chord'|'scale'|'interval', settings}
@@ -73,6 +109,9 @@ POST /api/exercises {mode:'staff'|'chord'|'scale'|'interval', settings}
     interval: {count: 5..20 默认10, difficulty: 'basic'|'entry'|'advanced' 默认 'basic'}
       categories: 'major' 自然大调 | 'naturalMinor' 自然小调 | 'harmonicMinor' 和声小调 | 'melodicMinor' 旋律小调 | 'modes' 中古调式 | 'wusheng' 五声调式 | 'qisheng' 七声调式
     非法/空数组 -> 400 BAD_SETTINGS。
+  任一模式均可传 settings.bankIds: [bank_question id 数组，1..20 个不重复整数]：
+    存在 bankIds 时忽略其他随机生成字段，按 bankIds 顺序取题库题（settings 规范化记为 {count:n, bankIds:[...]}）；任一 id 不存在 -> 400 QUESTION_NOT_FOUND；
+    题库题直接复用 bank_questions.prompt/answer（id 重映射 0..n），题目可少于 5 题（下限降为 1）。
   questions 形状见 §7。
 POST /api/exercises/complete {token, answers, durationMs}
   201 {summary:{mode,totalNotes,correctNotes,durationMs,accuracy}}
@@ -164,8 +203,17 @@ GET /api/health -> 200 {ok:true}（无需登录）
 - 拼写：目标音按度数推导字母 letter = rootLetter ± (degree-1)（mod 7），alter = 目标音级号 − LETTER_PC[letter]（可为 ±2，重升/重降如实保留，不折叠成等音自然名）。例：C 上方小二度=Db；E 下方大三度=C；C 上方三全音=F#；Ab 上方纯五度=Eb。
 - 判定 judgeInterval：提交 notes 恰好 2 个；两音映射为音级号（0–11，等音合并 Db==C#）后，多重集与 answer 多重集完全相等（顺序无关、八度无关；纯八度/纯十五度要求两个同音级）。前端本地判定一致。
 
+### 题库表单（POST /api/teacher/bank-questions 输入与校验，mode 分四类）
+- 通用：input 为结构化对象，系统逐字段校验；校验通过后由后端按题目规则计算 prompt/answer 入库；任一字段非法 -> 400 BAD_QUESTION（message 指明字段）。校验须与自由练习的题目生成器共用同一套音级/音程逻辑，保证判定一致。
+- staff 单音：{mode:'staff', input:{type:'note', pitch:{step,alter,octave}}}——step∈A–G、alter∈[-2,2]、pitchToMidi∈[40,84]；prompt {type:'note', clef: midi>=60?'treble':'bass', pitch}；answer {notes:[pitch]}。
+- staff 和弦：{mode:'staff', input:{type:'chord', notes:[{step,alter,octave}...]}}——2..10 音；每音 pitchToMidi∈[40,84]、严格升序、无重复；同八度同字母不重复；prompt {type:'chord', notes}；answer {notes}。
+- chord 符号：{mode:'chord', input:{type:'symbol', root:{step,alter}, suffix}}——root∈CHORD_ROOTS 拼写、suffix∈9 品质；prompt {type:'chord', symbol, nameZh}；answer {pitchClasses: chordTones(root,suffix)}（按相对根音音程拼写，重升/重降如实保留）。
+- chord 自定义：{mode:'chord', input:{type:'custom', symbol, nameZh, pitchClasses:[{step,alter}...]}}——symbol 非空且≤16 字符、nameZh 非空且≤16 字符；pitchClasses 3..7 项，每项 step∈A–G、alter∈[-2,2]，音级号 0–11 去重后数量=项数（不允许重复音级）；prompt {type:'chord', symbol, nameZh}；answer {pitchClasses}。
+- scale：{mode:'scale', input:{rootName, category}}——rootName∈CHORD_ROOTS 名、category∈SCALE_CATEGORIES；按该根音+类别生成完整音阶题（与自由练习同逻辑）；prompt {type:'scale', name}；answer {notes}。
+- interval：{mode:'interval', input:{rootName, intervalName, direction}}——rootName∈CHORD_ROOTS 名、intervalName∈24 音程名、direction∈'up'|'down'；prompt {type:'interval', rootName, rootPc, intervalName, semitones, degree, direction}；answer {pitchClasses}（同 §7 interval）。
+
 ## 8. 前端要求（frontend 子代理范围）
-- 视图：注册（用户名+密码+邀请码）、登录、首页（4 张模式卡：五线谱/功能谱/音阶/音程）、五线谱练习、功能谱练习、音阶练习、音程练习、管理员（密码登录；邀请码管理：列表/生成/删除；用户统计：总表+单用户明细+行内「清除统计」「删除用户」+表头「清空全部统计」，全部带确认弹窗）。
+- 视图：注册（用户名+密码+邀请码）、登录、首页（4 张自由练习模式卡：五线谱/功能谱/音阶/音程 + 教师布置区，见下）、五线谱练习、功能谱练习、音阶练习、音程练习、教师（见下）、管理员（密码登录；邀请码管理：列表/生成/删除，生成时可选 kind 学生/教师；教师管理 tab：教师列表/生成教师邀请码/设置使用期限与邀请码配额/删除教师；用户统计：总表+单用户明细+行内「清除统计」「删除用户」+表头「清空全部统计」，全部带确认弹窗）。
 - PianoKeyboard.vue：屏幕钢琴键固定 C4–C6 两个八度（白键+黑键，宽度自适应容器，移动端无需横向滚动）；按键有 Web Audio 合成音（短包络振荡器，无外部音频资源）；选中/正确/错误视觉状态；白键不显示音名文字（黑键本无文字），保留 title 悬停提示。
 - StaffDisplay.vue：用 vexflow 渲染；单音题显示对应单谱表（treble/bass），当前待弹音高亮；多音和弦题若音跨两侧（既有 midi>=60 又有 midi<60）渲染大谱表（treble+bass 两行 Stave，Brace 连接，midi>=60 进 treble、<60 进 bass，各音含临时升降记号），全部同侧则单谱表。
 - 练习流程：设置→开始→逐题作答（即时反馈，错题显示正确答案）→提交 complete→显示本次汇总（正确数/总数/准确率/用时）。提交答案后立即播放该题音频（Web Audio 合成音）。自动切题规则：五线谱提交正确→播放后约 1.2s 自动切下一题（最后一题自动完成）；音阶全对→音阶播放完成后自动切下一题；任何模式答错一律不自动切题，保留「下一题」手动按钮；功能谱始终手动「下一题」（不自动切题）。
@@ -178,7 +226,15 @@ GET /api/health -> 200 {ok:true}（无需登录）
 - 音阶练习（新增 ScalePracticeView）：setup=题目数量 + 类别复选（自然大调/自然小调/和声小调/旋律小调/中古调式/五声调式/七声调式，默认全选、至少选 1）→开始；practicing=显示题名 + 提示「按顺序弹上行再下行，弹够音数自动判定」+ 已弹音名序列 chips（含撤销上一音/清空按钮）+ PianoKeyboard（发声、顺序追加，不取消已选）；弹到与答案等长自动提交判定；判定后 chips 逐位绿/红 + 反馈「正确！」或「错误，正确答案是 …」；全对时 playNote 播放该音阶（自根音起依次 0.18s 间隔），播放完成后自动切下一题；有错时不自动切题（保留「下一题」手动按钮）。本地判定与后端 judgeScale 一致（逐位按音级号 0–11 比对，等音等价）。
 - 音程练习（新增 IntervalPracticeView）：setup=题目数量 + 难度单选（基础/入门/进阶，只显示三个名称）→开始；practicing=显示题名「C 上方大三度」（direction='up' 显示「上方」、'down' 显示「下方」）+ PianoKeyboard（发声、多选切换/取消，交互同功能谱）+ 提交按钮；提交后逐键标正确/错误 + 反馈「正确！」或「错误，正确答案是 Db · F」；提交后 playChord 播放两音（dur 0.9，钢琴音色）；与功能谱一致：始终手动「下一题」，不自动切题。本地判定=两音音级号多重集与 answer.pitchClasses 完全相等（等音合并）。
 - 和弦题键盘为多选（点击切换选中/取消，选中态可见），提交后逐键标正确/错误并在反馈中列出正确答案音名；单音题保持单选。提交后播放：单音 playNote(题面实际音高)，和弦 playChord(题面和弦各音实际音高)；全对时约 1.2s 自动切下一题，答错不自动切题（保留「下一题」按钮）。
-- AdminView 用户统计表增加「音阶」列（byMode.scale，模式名映射 scale→'音阶'）与「音程」列（byMode.interval，模式名映射 interval→'音程'）。
+- AdminView 用户统计表增加「音阶」列（byMode.scale，模式名映射 scale→'音阶'）与「音程」列（byMode.interval，模式名映射 interval→'音程'）；增加「角色」列（role student→学员 / teacher→教师，学员另显示 teacherId 归属；教师显示到期时间 expiresAt 与剩余邀请码配额 inviteQuota）。
+- 教师视图（新增 TeacherView，role='teacher' 登录后页头显示「教师管理」入口，未登录/学员不显示）含 4 个 tab：
+  ① 学生统计：本人学员列表（用户名/创建时间/练习时长/音符总数/正确音符/准确率/分模式列，同管理员统计形状）+ 点击行看该学员练习明细（GET /api/teacher/students/:id）。
+  ② 练习布置：一个 scope 切换（全组默认 / 选择某学员个人）+ 当前 scope 布置项列表 + 添加项：可从题库勾选（kind='bank'，按模式过滤搜索）或新建方案项（kind='plan'，选择模式并填写对应 settings，校验同自由练习）；保存=PUT /api/teacher/assignments 整体替换该 scope。
+  ③ 题库管理：全校共享题库列表（按模式筛选、显示题目标题/提示）+「添加题目」结构化表单（按模式切换表单字段，对应 §7 题库表单；staff 和弦需音符列表编辑器、chord 自定义需音级列表编辑器）+ 删除本人题目；POST 校验失败时展示后端返回的 message。
+  ④ 邀请码：本人生成学生码（maxUses/expiresAt 表单）、列表、删除；顶部显示剩余配额（inviteQuota）。
+- 首页教师布置区：学员（role='student'）且 GET /api/my/assignments 非空时，在 4 张自由练习卡上方显示「教师布置」区——plan 项渲染为按钮（模式名+关键设置摘要），点击进入对应练习视图并按 settings 直接出题；bank 项按模式分组渲染为按钮（显示题目标题），点击进入对应练习视图并携带 bankIds。教师本人也显示自己的组默认布置区（预览，可进练习）。
+- 练习视图支持预设入口：路由 query 可携带 preset（如 ?preset=1 表示用教师布置项，或直接传 settings/bankIds）；有预设时跳过 setup 直接调 /api/exercises 出题；无预设保持原 setup 流程。
+- api.js 增封装：adminCreateTeacherCode(可选 kind)、adminGetTeachers/adminUpdateTeacher/adminDeleteBankQuestion、teacherGetCodes/teacherCreateCode/teacherDeleteCode、teacherGetStudents/teacherGetStudent、teacherGetAssignments/teacherPutAssignments、teacherGetBankQuestions/teacherCreateBankQuestion/teacherDeleteBankQuestion、myGetAssignments；现有封装适配 login/me 返回 role 与 register 返回 role。
 - 构建产物 frontend/dist；npm run build 必须零错误。
 
 ## 9. 本地验证命令（无 Docker 环境，用 Node 24）

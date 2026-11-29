@@ -27,6 +27,12 @@
                 <span style="margin-left:8px">最大使用次数</span>
               </div>
               <div>
+                <el-select v-model="kind" style="width:120px">
+                  <el-option label="学生码" value="student" />
+                  <el-option label="教师码" value="teacher" />
+                </el-select>
+              </div>
+              <div>
                 <el-date-picker
                   v-model="expiresPicker"
                   type="datetime"
@@ -56,6 +62,42 @@
           </el-card>
         </el-tab-pane>
 
+        <el-tab-pane label="教师管理" name="teachers">
+          <el-card>
+            <div class="row-between" style="margin-bottom:8px">
+              <b>教师列表</b>
+              <div style="display:flex;align-items:center;gap:8px">
+                <el-input-number v-model="tMaxUses" :min="1" :max="10000" />
+                <el-date-picker
+                  v-model="tExpiresPicker"
+                  type="datetime"
+                  placeholder="过期时间（可选）"
+                  value-format="x"
+                />
+                <el-button size="small" type="primary" :loading="loading" @click="createTeacherCode">生成教师邀请码</el-button>
+              </div>
+            </div>
+            <el-table :data="teachers" border>
+              <el-table-column prop="id" label="ID" width="70" />
+              <el-table-column prop="username" label="用户名" min-width="120" />
+              <el-table-column label="创建时间" min-width="170">
+                <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
+              </el-table-column>
+              <el-table-column label="使用期限" min-width="170">
+                <template #default="{ row }">{{ fmtTime(row.expiresAt) }}</template>
+              </el-table-column>
+              <el-table-column prop="inviteQuota" label="邀请码配额" width="100" />
+              <el-table-column prop="studentCount" label="学员数" width="90" />
+              <el-table-column label="操作" width="200">
+                <template #default="{ row }">
+                  <el-button size="small" @click="openTeacherEdit(row)">设置</el-button>
+                  <el-button size="small" type="danger" @click="deleteTeacher(row)">删除教师</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </el-card>
+        </el-tab-pane>
+
         <el-tab-pane label="用户统计" name="users">
           <el-card>
             <div class="row-between" style="margin-bottom:8px">
@@ -65,6 +107,12 @@
             <el-table :data="users" border @row-click="openUser">
               <el-table-column prop="id" label="ID" width="70" />
               <el-table-column prop="username" label="用户名" min-width="120" />
+              <el-table-column label="角色" min-width="150">
+                <template #default="{ row }">
+                  <span v-if="row.role === 'teacher'">教师 · 配额 {{ row.inviteQuota ?? 0 }}<span v-if="row.expiresAt" class="hint">（{{ fmtTime(row.expiresAt) }} 到期）</span></span>
+                  <span v-else>学员<span v-if="row.teacherId" class="hint">（教师 #{{ row.teacherId }}）</span></span>
+                </template>
+              </el-table-column>
               <el-table-column label="创建时间" min-width="170">
                 <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
               </el-table-column>
@@ -121,6 +169,29 @@
           </el-dialog>
         </el-tab-pane>
       </el-tabs>
+      <el-dialog v-model="teacherDialog" title="教师设置" width="440px">
+        <el-form label-width="90px">
+          <el-form-item label="用户名">
+            <el-input :model-value="teacherForm.username" disabled />
+          </el-form-item>
+          <el-form-item label="使用期限">
+            <el-date-picker
+              v-model="teacherExpiresPicker"
+              type="datetime"
+              placeholder="留空则永久"
+              value-format="x"
+              style="width:100%"
+            />
+          </el-form-item>
+          <el-form-item label="邀请码配额">
+            <el-input-number v-model="teacherForm.inviteQuota" :min="0" />
+          </el-form-item>
+        </el-form>
+        <template #footer>
+          <el-button @click="teacherDialog = false">取消</el-button>
+          <el-button type="primary" :loading="loading" @click="saveTeacher">保存</el-button>
+        </template>
+      </el-dialog>
       <el-dialog v-model="pwdDialog" title="修改管理员密码" width="400px">
         <el-form label-width="90px" @submit.prevent="submitChangePwd">
           <el-form-item label="原密码">
@@ -153,8 +224,15 @@ const loginLoading = ref(false)
 const loading = ref(false)
 const codes = ref([])
 const users = ref([])
+const teachers = ref([])
 const maxUses = ref(10)
 const expiresPicker = ref(null)
+const kind = ref('student')
+const tMaxUses = ref(10)
+const tExpiresPicker = ref(null)
+const teacherDialog = ref(false)
+const teacherForm = ref({ id: null, username: '', inviteQuota: 0 })
+const teacherExpiresPicker = ref(null)
 const userDialog = ref(false)
 const detailUser = ref(null)
 const exercises = ref([])
@@ -236,6 +314,7 @@ async function login() {
     ElMessage.success('管理员登录成功')
     loadInvites()
     loadUsers()
+    loadTeachers()
   } catch (e) {
     ElMessage.error(e.message)
   } finally {
@@ -267,7 +346,7 @@ async function createCode() {
   else payload.expiresAt = null
   loading.value = true
   try {
-    await api.adminCreateInviteCode(payload.maxUses, payload.expiresAt)
+    await api.adminCreateInviteCode(payload.maxUses, payload.expiresAt, kind.value)
     ElMessage.success('邀请码已生成')
     expiresPicker.value = null
     await loadInvites()
@@ -275,6 +354,63 @@ async function createCode() {
     ElMessage.error(e.message)
   } finally {
     loading.value = false
+  }
+}
+async function loadTeachers() {
+  try {
+    const data = await api.adminGetTeachers()
+    teachers.value = data.teachers || []
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+async function createTeacherCode() {
+  loading.value = true
+  try {
+    const expiresAt = tExpiresPicker.value ? Number(tExpiresPicker.value) : null
+    await api.adminCreateInviteCode(tMaxUses.value, expiresAt, 'teacher')
+    ElMessage.success('教师邀请码已生成')
+    tExpiresPicker.value = null
+    await loadInvites()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    loading.value = false
+  }
+}
+function openTeacherEdit(row) {
+  teacherForm.value = { id: row.id, username: row.username, inviteQuota: row.inviteQuota ?? 0 }
+  teacherExpiresPicker.value = row.expiresAt ? String(row.expiresAt) : null
+  teacherDialog.value = true
+}
+async function saveTeacher() {
+  loading.value = true
+  try {
+    const expiresAt = teacherExpiresPicker.value ? Number(teacherExpiresPicker.value) : null
+    await api.adminUpdateTeacher(teacherForm.value.id, { expiresAt, inviteQuota: teacherForm.value.inviteQuota })
+    ElMessage.success('教师设置已保存')
+    teacherDialog.value = false
+    await loadTeachers()
+    await loadUsers()
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    loading.value = false
+  }
+}
+async function deleteTeacher(row) {
+  try {
+    await ElMessageBox.confirm('确定删除教师 ' + row.username + ' 吗？其学员将解除归属，该教师的邀请码与布置将被删除，且不可恢复。', '删除教师', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await api.adminDeleteUser(row.id)
+    ElMessage.success('已删除教师 ' + row.username)
+    await loadTeachers()
+    await loadUsers()
+  } catch (e) {
+    ElMessage.error(e.message)
   }
 }
 async function deleteCode(row) {
@@ -347,6 +483,7 @@ onMounted(() => {
   if (store.isAdmin) {
     loadInvites()
     loadUsers()
+    loadTeachers()
   }
 })
 </script>

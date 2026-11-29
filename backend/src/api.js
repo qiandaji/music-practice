@@ -8,6 +8,7 @@ export const api = express.Router();
 
 const TOKEN_TTL_MS = 2 * 3600 * 1000;
 const INVITE_CHARSET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const MODES = ['staff', 'chord', 'scale', 'interval'];
 
 function fail(res, status, code, message) {
   return res.status(status).json({ error: { code, message } });
@@ -39,7 +40,20 @@ function verifyToken(token) {
   return { data };
 }
 
-function inviteToJson(r) {
+function adminInviteToJson(r) {
+  return {
+    id: r.id,
+    code: r.code,
+    kind: r.kind,
+    teacherId: r.teacher_id,
+    maxUses: r.max_uses,
+    usedCount: r.used_count,
+    expiresAt: r.expires_at,
+    createdAt: r.created_at,
+  };
+}
+
+function teacherInviteToJson(r) {
   return {
     id: r.id,
     code: r.code,
@@ -56,6 +70,115 @@ function parseSettings(s) {
   } catch {
     return s;
   }
+}
+
+function parseJsonField(s) {
+  try {
+    return JSON.parse(s);
+  } catch {
+    return {};
+  }
+}
+
+function validateBankIds(bankIds) {
+  if (!Array.isArray(bankIds) || bankIds.length < 1 || bankIds.length > 20) {
+    return { error: { code: 'BAD_SETTINGS', message: 'bankIds 必须是 1–20 个不重复整数' } };
+  }
+  const ids = [];
+  for (const x of bankIds) {
+    if (!Number.isInteger(x) || x < 1 || ids.includes(x)) {
+      return { error: { code: 'BAD_SETTINGS', message: 'bankIds 必须是 1–20 个不重复整数' } };
+    }
+    ids.push(x);
+  }
+  return { bankIds: ids };
+}
+
+function validateModeSettings(mode, settings) {
+  const s = settings ?? {};
+  const count = s.count ?? 10;
+  if (!Number.isInteger(count) || count < 5 || count > 20) {
+    return { error: { code: 'BAD_SETTINGS', message: 'count 必须是 5–20 的整数' } };
+  }
+  if (mode === 'staff') {
+    const difficulty = s.difficulty ?? 'basic';
+    if (!['basic', 'entry', 'advanced'].includes(difficulty)) {
+      return { error: { code: 'BAD_SETTINGS', message: 'difficulty 无效' } };
+    }
+    return { normalized: { count, difficulty } };
+  }
+  if (mode === 'chord') {
+    const valid = new Set(music.CHORD_QUALITIES.map((q) => q.suffix));
+    let qualities = null;
+    if (s.qualities !== undefined && s.qualities !== null) {
+      const q = s.qualities;
+      if (!Array.isArray(q) || q.length === 0) {
+        return { error: { code: 'BAD_SETTINGS', message: 'qualities 不能为空' } };
+      }
+      for (const x of q) {
+        if (typeof x !== 'string' || !valid.has(x)) {
+          return { error: { code: 'BAD_SETTINGS', message: 'qualities 含非法值' } };
+        }
+      }
+      qualities = [...new Set(q)];
+    }
+    return { normalized: qualities ? { count, qualities } : { count } };
+  }
+  if (mode === 'scale') {
+    const valid = new Set(music.SCALE_CATEGORIES);
+    let categories = null;
+    if (s.categories !== undefined && s.categories !== null) {
+      const c = s.categories;
+      if (!Array.isArray(c) || c.length === 0) {
+        return { error: { code: 'BAD_SETTINGS', message: 'categories 不能为空' } };
+      }
+      for (const x of c) {
+        if (typeof x !== 'string' || !valid.has(x)) {
+          return { error: { code: 'BAD_SETTINGS', message: 'categories 含非法值' } };
+        }
+      }
+      categories = [...new Set(c)];
+    }
+    return { normalized: categories ? { count, categories } : { count } };
+  }
+  const difficulty = s.difficulty ?? 'basic';
+  if (!['basic', 'entry', 'advanced'].includes(difficulty)) {
+    return { error: { code: 'BAD_SETTINGS', message: 'difficulty 无效' } };
+  }
+  return { normalized: { count, difficulty } };
+}
+
+function generateQuestions(mode, normalized) {
+  if (mode === 'staff') return music.generateStaffQuestions(normalized.count, normalized.difficulty);
+  if (mode === 'chord') return music.generateChordQuestions(normalized.count, normalized.qualities ?? null);
+  if (mode === 'scale') return music.generateScaleQuestions(normalized.count, normalized.categories ?? null);
+  return music.generateIntervalQuestions(normalized.count, normalized.difficulty);
+}
+
+function byModeStats(userId) {
+  const byModeStmt = db.prepare('SELECT SUM(total_notes) AS t, SUM(correct_notes) AS c, SUM(duration_ms) AS d FROM exercises WHERE user_id = ? AND mode = ?');
+  const byMode = {};
+  for (const mode of MODES) {
+    const m = byModeStmt.get(userId, mode);
+    const mt = m.t ?? 0;
+    const mc = m.c ?? 0;
+    byMode[mode] = mt > 0
+      ? { totalNotes: mt, correctNotes: mc, accuracy: mc / mt, durationMs: m.d ?? 0 }
+      : null;
+  }
+  return byMode;
+}
+
+function exerciseToJson(r) {
+  return {
+    id: r.id,
+    mode: r.mode,
+    settings: parseSettings(r.settings),
+    totalNotes: r.total_notes,
+    correctNotes: r.correct_notes,
+    durationMs: r.duration_ms,
+    createdAt: r.created_at,
+  };
 }
 
 api.get('/health', (req, res) => res.json({ ok: true }));
@@ -85,11 +208,13 @@ api.post('/auth/register', (req, res) => {
   const salt = auth.newSalt();
   const hash = auth.hashPassword(password, salt);
   const now = Date.now();
+  const role = inv.kind === 'teacher' ? 'teacher' : 'student';
+  const teacherId = role === 'student' ? inv.teacher_id : null;
   let userId;
   try {
     db.exec('BEGIN IMMEDIATE');
-    const r = db.prepare('INSERT INTO users (username, password_hash, salt, created_at) VALUES (?, ?, ?, ?)')
-      .run(uname, hash, salt, now);
+    const r = db.prepare('INSERT INTO users (username, password_hash, salt, role, teacher_id, expires_at, invite_quota, created_at) VALUES (?, ?, ?, ?, ?, NULL, 0, ?)')
+      .run(uname, hash, salt, role, teacherId, now);
     userId = Number(r.lastInsertRowid);
     const upd = db.prepare('UPDATE invite_codes SET used_count = used_count + 1 WHERE id = ? AND used_count < max_uses').run(inv.id);
     if (upd.changes !== 1) {
@@ -105,7 +230,7 @@ api.post('/auth/register', (req, res) => {
     throw e;
   }
   auth.issueUserSession(res, userId);
-  res.status(201).json({ user: { id: userId, username: uname } });
+  res.status(201).json({ user: { id: userId, username: uname, role } });
 });
 
 api.post('/auth/login', (req, res) => {
@@ -117,8 +242,17 @@ api.post('/auth/login', (req, res) => {
   if (!row || !auth.verifyPassword(password, row.salt, row.password_hash)) {
     return fail(res, 401, 'INVALID_CREDENTIALS', '用户名或密码错误');
   }
+  if (row.role === 'teacher' && row.expires_at !== null && row.expires_at <= Date.now()) {
+    return fail(res, 403, 'ACCOUNT_EXPIRED', '账号已过期');
+  }
+  if (row.role === 'student' && row.teacher_id !== null && row.teacher_id !== undefined) {
+    const teacher = db.prepare('SELECT expires_at FROM users WHERE id = ?').get(row.teacher_id);
+    if (teacher && teacher.expires_at !== null && teacher.expires_at <= Date.now()) {
+      return fail(res, 403, 'GROUP_EXPIRED', '教师组已过期');
+    }
+  }
   auth.issueUserSession(res, row.id);
-  res.json({ user: { id: row.id, username: row.username } });
+  res.json({ user: { id: row.id, username: row.username, role: row.role } });
 });
 
 api.post('/auth/logout', (req, res) => {
@@ -127,7 +261,7 @@ api.post('/auth/logout', (req, res) => {
 });
 
 api.get('/auth/me', auth.requireUser, (req, res) => {
-  res.json({ user: { id: req.user.id, username: req.user.username } });
+  res.json({ user: { id: req.user.id, username: req.user.username, role: req.user.role } });
 });
 
 api.post('/auth/password', auth.requireUser, (req, res) => {
@@ -182,24 +316,28 @@ function generateInviteCode() {
 api.get('/admin/invite-codes', auth.requireAdmin, (req, res) => {
   db.prepare('DELETE FROM invite_codes WHERE used_count >= max_uses OR (expires_at IS NOT NULL AND expires_at <= ?)').run(Date.now());
   const rows = db.prepare('SELECT * FROM invite_codes ORDER BY created_at DESC, id DESC').all();
-  res.json({ codes: rows.map(inviteToJson) });
+  res.json({ codes: rows.map(adminInviteToJson) });
 });
 
 api.post('/admin/invite-codes', auth.requireAdmin, (req, res) => {
-  const { maxUses, expiresAt } = req.body ?? {};
+  const { maxUses, expiresAt, kind } = req.body ?? {};
   if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 10000) {
     return fail(res, 400, 'BAD_REQUEST', 'maxUses 必须是 1–10000 的整数');
   }
   if (!(expiresAt === null || expiresAt === undefined || Number.isFinite(expiresAt))) {
     return fail(res, 400, 'BAD_REQUEST', 'expiresAt 必须是毫秒时间戳或 null');
   }
+  const codeKind = kind === undefined || kind === null ? 'student' : kind;
+  if (codeKind !== 'student' && codeKind !== 'teacher') {
+    return fail(res, 400, 'BAD_REQUEST', 'kind 只能是 student 或 teacher');
+  }
   const exp = expiresAt === null || expiresAt === undefined ? null : expiresAt;
   const now = Date.now();
   const code = generateInviteCode();
-  const r = db.prepare('INSERT INTO invite_codes (code, max_uses, used_count, expires_at, created_at) VALUES (?, ?, 0, ?, ?)')
-    .run(code, maxUses, exp, now);
+  const r = db.prepare('INSERT INTO invite_codes (code, kind, teacher_id, max_uses, used_count, expires_at, created_at) VALUES (?, ?, NULL, ?, 0, ?, ?)')
+    .run(code, codeKind, maxUses, exp, now);
   res.status(201).json({
-    code: { id: Number(r.lastInsertRowid), code, maxUses, usedCount: 0, expiresAt: exp, createdAt: now },
+    code: { id: Number(r.lastInsertRowid), code, kind: codeKind, teacherId: null, maxUses, usedCount: 0, expiresAt: exp, createdAt: now },
   });
 });
 
@@ -211,32 +349,67 @@ api.delete('/admin/invite-codes/:id', auth.requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
+api.get('/admin/teachers', auth.requireAdmin, (req, res) => {
+  const rows = db.prepare(`SELECT u.id, u.username, u.created_at, u.expires_at, u.invite_quota,
+      (SELECT COUNT(*) FROM users s WHERE s.role = 'student' AND s.teacher_id = u.id) AS student_count
+    FROM users u WHERE u.role = 'teacher' ORDER BY u.id ASC`).all();
+  res.json({
+    teachers: rows.map((t) => ({
+      id: t.id,
+      username: t.username,
+      createdAt: t.created_at,
+      expiresAt: t.expires_at,
+      inviteQuota: t.invite_quota,
+      studentCount: t.student_count,
+    })),
+  });
+});
+
+api.put('/admin/teachers/:teacherId', auth.requireAdmin, (req, res) => {
+  const id = Number(req.params.teacherId);
+  if (!Number.isInteger(id)) return fail(res, 404, 'USER_NOT_FOUND', '用户不存在');
+  const { expiresAt, inviteQuota } = req.body ?? {};
+  if (!(expiresAt === null || Number.isFinite(expiresAt))) {
+    return fail(res, 400, 'BAD_REQUEST', 'expiresAt 必须是毫秒时间戳或 null');
+  }
+  if (!Number.isInteger(inviteQuota) || inviteQuota < 0) {
+    return fail(res, 400, 'BAD_REQUEST', 'inviteQuota 必须是大于等于 0 的整数');
+  }
+  const teacher = db.prepare("SELECT id, username, created_at FROM users WHERE id = ? AND role = 'teacher'").get(id);
+  if (!teacher) return fail(res, 404, 'USER_NOT_FOUND', '用户不存在');
+  db.prepare('UPDATE users SET expires_at = ?, invite_quota = ? WHERE id = ?').run(expiresAt, inviteQuota, id);
+  const studentCount = db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'student' AND teacher_id = ?").get(id).c;
+  res.json({
+    teacher: {
+      id: teacher.id,
+      username: teacher.username,
+      createdAt: teacher.created_at,
+      expiresAt,
+      inviteQuota,
+      studentCount,
+    },
+  });
+});
+
 api.get('/admin/stats', auth.requireAdmin, (req, res) => {
-  const users = db.prepare('SELECT id, username, created_at FROM users ORDER BY id ASC').all();
-  const modeNames = ['staff', 'chord', 'scale', 'interval'];
-  const byModeStmt = db.prepare('SELECT SUM(total_notes) AS t, SUM(correct_notes) AS c, SUM(duration_ms) AS d FROM exercises WHERE user_id = ? AND mode = ?');
-  const usersJson = users.map(u => {
+  const users = db.prepare('SELECT id, username, role, teacher_id, expires_at, invite_quota, created_at FROM users ORDER BY id ASC').all();
+  const usersJson = users.map((u) => {
     const agg = db.prepare('SELECT SUM(duration_ms) AS d, SUM(total_notes) AS t, SUM(correct_notes) AS c FROM exercises WHERE user_id = ?').get(u.id);
     const totalNotes = agg.t ?? 0;
     const correctNotes = agg.c ?? 0;
-    const byMode = {};
-    for (const mode of modeNames) {
-      const m = byModeStmt.get(u.id, mode);
-      const mt = m.t ?? 0;
-      const mc = m.c ?? 0;
-      byMode[mode] = mt > 0
-        ? { totalNotes: mt, correctNotes: mc, accuracy: mc / mt, durationMs: m.d ?? 0 }
-        : null;
-    }
     return {
       id: u.id,
       username: u.username,
+      role: u.role,
+      teacherId: u.teacher_id,
+      expiresAt: u.role === 'teacher' ? u.expires_at : null,
+      inviteQuota: u.role === 'teacher' ? u.invite_quota : 0,
       createdAt: u.created_at,
       totalDurationMs: agg.d ?? 0,
       totalNotes,
       correctNotes,
       accuracy: totalNotes > 0 ? correctNotes / totalNotes : null,
-      byMode,
+      byMode: byModeStats(u.id),
     };
   });
   res.json({ users: usersJson });
@@ -244,26 +417,38 @@ api.get('/admin/stats', auth.requireAdmin, (req, res) => {
 
 api.get('/admin/stats/:userId', auth.requireAdmin, (req, res) => {
   const id = Number(req.params.userId);
-  const u = db.prepare('SELECT id, username FROM users WHERE id = ?').get(id);
+  const u = db.prepare('SELECT id, username, role, teacher_id FROM users WHERE id = ?').get(id);
   if (!u) return fail(res, 404, 'NOT_FOUND', '用户不存在');
   const rows = db.prepare('SELECT * FROM exercises WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 200').all(id);
   res.json({
-    user: { id: u.id, username: u.username },
-    exercises: rows.map(r => ({
-      id: r.id,
-      mode: r.mode,
-      settings: parseSettings(r.settings),
-      totalNotes: r.total_notes,
-      correctNotes: r.correct_notes,
-      durationMs: r.duration_ms,
-      createdAt: r.created_at,
-    })),
+    user: { id: u.id, username: u.username, role: u.role, teacherId: u.teacher_id },
+    exercises: rows.map(exerciseToJson),
   });
 });
 
 api.delete('/admin/stats', auth.requireAdmin, (req, res) => {
   const r = db.prepare('DELETE FROM exercises').run();
   res.json({ ok: true, deleted: Number(r.changes) });
+});
+
+api.delete('/admin/bank-questions/:id', auth.requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return fail(res, 404, 'QUESTION_NOT_FOUND', '题目不存在');
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const q = db.prepare('SELECT id FROM bank_questions WHERE id = ?').get(id);
+    if (!q) {
+      db.exec('ROLLBACK');
+      return fail(res, 404, 'QUESTION_NOT_FOUND', '题目不存在');
+    }
+    db.prepare('DELETE FROM assignments WHERE bank_question_id = ?').run(id);
+    db.prepare('DELETE FROM bank_questions WHERE id = ?').run(id);
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw e;
+  }
+  res.json({ ok: true });
 });
 
 api.delete('/admin/users/:userId/exercises', auth.requireAdmin, (req, res) => {
@@ -280,10 +465,17 @@ api.delete('/admin/users/:userId', auth.requireAdmin, (req, res) => {
   if (!Number.isInteger(id)) return fail(res, 404, 'USER_NOT_FOUND', '用户不存在');
   try {
     db.exec('BEGIN IMMEDIATE');
-    const u = db.prepare('SELECT id FROM users WHERE id = ?').get(id);
+    const u = db.prepare('SELECT id, role FROM users WHERE id = ?').get(id);
     if (!u) {
       db.exec('ROLLBACK');
       return fail(res, 404, 'USER_NOT_FOUND', '用户不存在');
+    }
+    if (u.role === 'teacher') {
+      db.prepare('UPDATE users SET teacher_id = NULL WHERE teacher_id = ?').run(id);
+      db.prepare('DELETE FROM invite_codes WHERE teacher_id = ?').run(id);
+      db.prepare('DELETE FROM assignments WHERE teacher_id = ? OR student_id = ?').run(id, id);
+    } else {
+      db.prepare('DELETE FROM assignments WHERE student_id = ?').run(id);
     }
     db.prepare('DELETE FROM exercises WHERE user_id = ?').run(id);
     db.prepare('DELETE FROM users WHERE id = ?').run(id);
@@ -295,57 +487,277 @@ api.delete('/admin/users/:userId', auth.requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
+function assignmentItem(row, bq) {
+  if (row.kind === 'plan') {
+    return { id: row.id, kind: 'plan', mode: row.mode, settings: parseSettings(row.settings) };
+  }
+  return { id: row.id, kind: 'bank', bankQuestionId: row.bank_question_id, mode: bq.mode, prompt: parseJsonField(bq.prompt) };
+}
+
+function fetchAssignmentItems(whereSql, params) {
+  const rows = db.prepare(`SELECT a.* FROM assignments a WHERE ${whereSql} ORDER BY a.position ASC, a.id ASC`).all(...params);
+  const qStmt = db.prepare('SELECT mode, prompt FROM bank_questions WHERE id = ?');
+  return rows.map((r) => {
+    const bq = r.kind === 'bank' ? qStmt.get(r.bank_question_id) : null;
+    return assignmentItem(r, bq);
+  });
+}
+
+api.get('/teacher/invite-codes', auth.requireTeacher, (req, res) => {
+  const rows = db.prepare("SELECT * FROM invite_codes WHERE kind = 'student' AND teacher_id = ? ORDER BY created_at DESC, id DESC").all(req.user.id);
+  res.json({ codes: rows.map(teacherInviteToJson) });
+});
+
+api.post('/teacher/invite-codes', auth.requireTeacher, (req, res) => {
+  const { maxUses, expiresAt } = req.body ?? {};
+  if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 10000) {
+    return fail(res, 400, 'BAD_REQUEST', 'maxUses 必须是 1–10000 的整数');
+  }
+  if (!(expiresAt === null || expiresAt === undefined || Number.isFinite(expiresAt))) {
+    return fail(res, 400, 'BAD_REQUEST', 'expiresAt 必须是毫秒时间戳或 null');
+  }
+  const exp = expiresAt === null || expiresAt === undefined ? null : expiresAt;
+  const me = db.prepare('SELECT invite_quota FROM users WHERE id = ?').get(req.user.id);
+  if (!me || me.invite_quota <= 0) return fail(res, 403, 'QUOTA_EXCEEDED', '邀请码配额不足');
+  const code = generateInviteCode();
+  const now = Date.now();
+  let inviteQuota;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const upd = db.prepare('UPDATE users SET invite_quota = invite_quota - 1 WHERE id = ? AND invite_quota > 0').run(req.user.id);
+    if (upd.changes !== 1) {
+      db.exec('ROLLBACK');
+      return fail(res, 403, 'QUOTA_EXCEEDED', '邀请码配额不足');
+    }
+    const r = db.prepare("INSERT INTO invite_codes (code, kind, teacher_id, max_uses, used_count, expires_at, created_at) VALUES (?, 'student', ?, ?, 0, ?, ?)")
+      .run(code, req.user.id, maxUses, exp, now);
+    inviteQuota = db.prepare('SELECT invite_quota FROM users WHERE id = ?').get(req.user.id).invite_quota;
+    db.exec('COMMIT');
+    res.status(201).json({
+      code: { id: Number(r.lastInsertRowid), code, maxUses, usedCount: 0, expiresAt: exp, createdAt: now },
+      inviteQuota,
+    });
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw e;
+  }
+});
+
+api.delete('/teacher/invite-codes/:id', auth.requireTeacher, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return fail(res, 404, 'NOT_FOUND', '邀请码不存在');
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const row = db.prepare("SELECT * FROM invite_codes WHERE id = ? AND kind = 'student' AND teacher_id = ?").get(id, req.user.id);
+    if (!row) {
+      db.exec('ROLLBACK');
+      return fail(res, 404, 'NOT_FOUND', '邀请码不存在');
+    }
+    if (row.used_count === 0) {
+      db.prepare('UPDATE users SET invite_quota = invite_quota + 1 WHERE id = ?').run(req.user.id);
+    }
+    db.prepare('DELETE FROM invite_codes WHERE id = ?').run(id);
+    const inviteQuota = db.prepare('SELECT invite_quota FROM users WHERE id = ?').get(req.user.id).invite_quota;
+    db.exec('COMMIT');
+    res.json({ ok: true, inviteQuota });
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw e;
+  }
+});
+
+api.get('/teacher/students', auth.requireTeacher, (req, res) => {
+  const rows = db.prepare("SELECT id, username, created_at FROM users WHERE role = 'student' AND teacher_id = ? ORDER BY username ASC").all(req.user.id);
+  res.json({
+    students: rows.map((s) => {
+      const agg = db.prepare('SELECT SUM(duration_ms) AS d, SUM(total_notes) AS t, SUM(correct_notes) AS c FROM exercises WHERE user_id = ?').get(s.id);
+      const totalNotes = agg.t ?? 0;
+      const correctNotes = agg.c ?? 0;
+      return {
+        id: s.id,
+        username: s.username,
+        createdAt: s.created_at,
+        totalDurationMs: agg.d ?? 0,
+        totalNotes,
+        correctNotes,
+        accuracy: totalNotes > 0 ? correctNotes / totalNotes : null,
+        byMode: byModeStats(s.id),
+      };
+    }),
+  });
+});
+
+api.get('/teacher/students/:studentId', auth.requireTeacher, (req, res) => {
+  const id = Number(req.params.studentId);
+  if (!Number.isInteger(id)) return fail(res, 404, 'NOT_FOUND', '学员不存在');
+  const u = db.prepare("SELECT id, username FROM users WHERE id = ? AND role = 'student' AND teacher_id = ?").get(id, req.user.id);
+  if (!u) return fail(res, 404, 'NOT_FOUND', '学员不存在');
+  const rows = db.prepare('SELECT * FROM exercises WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 200').all(id);
+  res.json({ user: { id: u.id, username: u.username }, exercises: rows.map(exerciseToJson) });
+});
+
+api.get('/teacher/assignments', auth.requireTeacher, (req, res) => {
+  const group = fetchAssignmentItems('teacher_id = ? AND student_id IS NULL', [req.user.id]);
+  let personal = [];
+  if (req.query.studentId !== undefined && req.query.studentId !== '') {
+    const sid = Number(req.query.studentId);
+    if (Number.isInteger(sid)) {
+      personal = fetchAssignmentItems('teacher_id = ? AND student_id = ?', [req.user.id, sid]);
+    }
+  }
+  res.json({ group: { items: group }, personal: { items: personal } });
+});
+
+api.put('/teacher/assignments', auth.requireTeacher, (req, res) => {
+  const { scope, studentId, items } = req.body ?? {};
+  if (scope !== 'group' && scope !== 'student') {
+    return fail(res, 400, 'BAD_REQUEST', 'scope 无效');
+  }
+  let sid = null;
+  if (scope === 'student') {
+    if (!Number.isInteger(studentId)) return fail(res, 404, 'NOT_FOUND', '学员不存在');
+    const stu = db.prepare("SELECT id FROM users WHERE id = ? AND role = 'student' AND teacher_id = ?").get(studentId, req.user.id);
+    if (!stu) return fail(res, 404, 'NOT_FOUND', '学员不存在');
+    sid = studentId;
+  }
+  if (!Array.isArray(items)) return fail(res, 400, 'BAD_REQUEST', 'items 必须是数组');
+  const prepared = [];
+  for (const it of items) {
+    if (!it || typeof it !== 'object' || typeof it.kind !== 'string') {
+      return fail(res, 400, 'BAD_REQUEST', 'items 格式无效');
+    }
+    if (it.kind === 'plan') {
+      if (!MODES.includes(it.mode)) return fail(res, 400, 'BAD_SETTINGS', '练习模式无效');
+      const v = validateModeSettings(it.mode, it.settings);
+      if (v.error) return fail(res, 400, v.error.code, v.error.message);
+      prepared.push({ kind: 'plan', mode: it.mode, settings: JSON.stringify(v.normalized), bankQuestionId: null });
+    } else if (it.kind === 'bank') {
+      if (!Number.isInteger(it.bankQuestionId)) return fail(res, 400, 'QUESTION_NOT_FOUND', '题目不存在');
+      const bq = db.prepare('SELECT id FROM bank_questions WHERE id = ?').get(it.bankQuestionId);
+      if (!bq) return fail(res, 400, 'QUESTION_NOT_FOUND', '题目不存在');
+      prepared.push({ kind: 'bank', mode: null, settings: null, bankQuestionId: it.bankQuestionId });
+    } else {
+      return fail(res, 400, 'BAD_REQUEST', 'items 格式无效');
+    }
+  }
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    if (scope === 'group') {
+      db.prepare('DELETE FROM assignments WHERE teacher_id = ? AND student_id IS NULL').run(req.user.id);
+    } else {
+      db.prepare('DELETE FROM assignments WHERE teacher_id = ? AND student_id = ?').run(req.user.id, sid);
+    }
+    const ins = db.prepare('INSERT INTO assignments (teacher_id, student_id, kind, mode, settings, bank_question_id, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    prepared.forEach((p, i) => {
+      ins.run(req.user.id, sid, p.kind, p.mode, p.settings, p.bankQuestionId, i, Date.now());
+    });
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw e;
+  }
+  res.json({ ok: true });
+});
+
+api.get('/teacher/bank-questions', auth.requireTeacher, (req, res) => {
+  const rows = db.prepare('SELECT * FROM bank_questions ORDER BY created_at DESC, id DESC').all();
+  res.json({
+    questions: rows.map((r) => ({
+      id: r.id,
+      mode: r.mode,
+      prompt: parseJsonField(r.prompt),
+      answer: parseJsonField(r.answer),
+      source: r.source,
+      teacherId: r.teacher_id,
+      createdAt: r.created_at,
+    })),
+  });
+});
+
+api.post('/teacher/bank-questions', auth.requireTeacher, (req, res) => {
+  const { mode, input } = req.body ?? {};
+  if (!MODES.includes(mode)) return fail(res, 400, 'BAD_QUESTION', '练习模式无效');
+  let built;
+  try {
+    built = music.buildBankQuestion(mode, input);
+  } catch (e) {
+    return fail(res, 400, 'BAD_QUESTION', e.message || '题目表单不合法');
+  }
+  const now = Date.now();
+  const r = db.prepare("INSERT INTO bank_questions (mode, prompt, answer, source, teacher_id, created_at) VALUES (?, ?, ?, 'teacher', ?, ?)")
+    .run(mode, JSON.stringify(built.prompt), JSON.stringify(built.answer), req.user.id, now);
+  res.status(201).json({
+    question: {
+      id: Number(r.lastInsertRowid),
+      mode,
+      prompt: built.prompt,
+      answer: built.answer,
+      source: 'teacher',
+      teacherId: req.user.id,
+      createdAt: now,
+    },
+  });
+});
+
+api.delete('/teacher/bank-questions/:id', auth.requireTeacher, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return fail(res, 404, 'QUESTION_NOT_FOUND', '题目不存在');
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const q = db.prepare("SELECT id FROM bank_questions WHERE id = ? AND source = 'teacher' AND teacher_id = ?").get(id, req.user.id);
+    if (!q) {
+      db.exec('ROLLBACK');
+      return fail(res, 404, 'QUESTION_NOT_FOUND', '题目不存在');
+    }
+    db.prepare('DELETE FROM assignments WHERE bank_question_id = ?').run(id);
+    db.prepare('DELETE FROM bank_questions WHERE id = ?').run(id);
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw e;
+  }
+  res.json({ ok: true });
+});
+
+api.get('/my/assignments', auth.requireUser, (req, res) => {
+  if (req.user.role !== 'student' || req.user.teacherId === null || req.user.teacherId === undefined) {
+    return res.json({ items: [] });
+  }
+  const personal = fetchAssignmentItems('student_id = ?', [req.user.id]);
+  const src = personal.length > 0
+    ? personal
+    : fetchAssignmentItems('teacher_id = ? AND student_id IS NULL', [req.user.teacherId]);
+  res.json({ items: src });
+});
+
 api.post('/exercises', auth.requireUser, (req, res) => {
   const { mode, settings } = req.body ?? {};
-  if (!['staff', 'chord', 'scale', 'interval'].includes(mode)) {
+  if (!MODES.includes(mode)) {
     return fail(res, 400, 'BAD_SETTINGS', '练习模式无效');
   }
-  const count = settings?.count ?? 10;
-  if (!Number.isInteger(count) || count < 5 || count > 20) {
-    return fail(res, 400, 'BAD_SETTINGS', 'count 必须是 5–20 的整数');
-  }
+  const s = settings ?? {};
   let normalized;
   let questions;
-  if (mode === 'staff') {
-    const difficulty = settings?.difficulty ?? 'basic';
-    if (!['basic', 'entry', 'advanced'].includes(difficulty)) {
-      return fail(res, 400, 'BAD_SETTINGS', 'difficulty 无效');
+  if (s.bankIds !== undefined && s.bankIds !== null) {
+    const b = validateBankIds(s.bankIds);
+    if (b.error) return fail(res, 400, b.error.code, b.error.message);
+    const rows = [];
+    for (const id of b.bankIds) {
+      const row = db.prepare('SELECT * FROM bank_questions WHERE id = ?').get(id);
+      if (!row) return fail(res, 400, 'QUESTION_NOT_FOUND', '题库题目不存在');
+      rows.push(row);
     }
-    normalized = { count, difficulty };
-    questions = music.generateStaffQuestions(count, difficulty);
-  } else if (mode === 'chord') {
-    const valid = new Set(music.CHORD_QUALITIES.map(q => q.suffix));
-    let qualities = null;
-    if (settings?.qualities !== undefined && settings?.qualities !== null) {
-      const q = settings.qualities;
-      if (!Array.isArray(q) || q.length === 0) return fail(res, 400, 'BAD_SETTINGS', 'qualities 不能为空');
-      for (const s of q) {
-        if (typeof s !== 'string' || !valid.has(s)) return fail(res, 400, 'BAD_SETTINGS', 'qualities 含非法值');
-      }
-      qualities = [...new Set(q)];
-    }
-    normalized = qualities ? { count, qualities } : { count };
-    questions = music.generateChordQuestions(count, qualities);
-  } else if (mode === 'scale') {
-    const valid = new Set(music.SCALE_CATEGORIES);
-    let categories = null;
-    if (settings?.categories !== undefined && settings?.categories !== null) {
-      const c = settings.categories;
-      if (!Array.isArray(c) || c.length === 0) return fail(res, 400, 'BAD_SETTINGS', 'categories 不能为空');
-      for (const s of c) {
-        if (typeof s !== 'string' || !valid.has(s)) return fail(res, 400, 'BAD_SETTINGS', 'categories 含非法值');
-      }
-      categories = [...new Set(c)];
-    }
-    normalized = categories ? { count, categories } : { count };
-    questions = music.generateScaleQuestions(count, categories);
+    normalized = { count: rows.length, bankIds: b.bankIds };
+    questions = rows.map((row, i) => ({
+      id: i,
+      prompt: parseJsonField(row.prompt),
+      answer: parseJsonField(row.answer),
+    }));
   } else {
-    const difficulty = settings?.difficulty ?? 'basic';
-    if (!['basic', 'entry', 'advanced'].includes(difficulty)) {
-      return fail(res, 400, 'BAD_SETTINGS', 'difficulty 无效');
-    }
-    normalized = { count, difficulty };
-    questions = music.generateIntervalQuestions(count, difficulty);
+    const v = validateModeSettings(mode, s);
+    if (v.error) return fail(res, 400, v.error.code, v.error.message);
+    normalized = v.normalized;
+    questions = generateQuestions(mode, normalized);
   }
   const token = issueToken({ mode, settings: normalized, questions, exp: Date.now() + TOKEN_TTL_MS });
   res.status(201).json({ token, questions });
@@ -362,7 +774,7 @@ api.post('/exercises/complete', auth.requireUser, (req, res) => {
     return fail(res, 400, 'BAD_ANSWER', '练习时长无效');
   }
   const { mode, settings, questions } = v.data;
-  if (!['staff', 'chord', 'scale', 'interval'].includes(mode) || questions.length === 0) {
+  if (!MODES.includes(mode) || questions.length === 0) {
     return fail(res, 400, 'TOKEN_INVALID', '题目令牌无效');
   }
   const byId = new Map();

@@ -7,7 +7,7 @@
           <el-input-number v-model="count" :min="5" :max="20" />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" :loading="loading" @click="start">开始练习</el-button>
+          <el-button type="primary" :loading="loading" @click="start()">开始练习</el-button>
         </el-form-item>
       </el-form>
       <div class="quality-block">
@@ -52,8 +52,9 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api.js'
+import { pendingPreset } from '../store.js'
 import PianoKeyboard from '../components/PianoKeyboard.vue'
 import { midiToPitch, pitchToPc, chordIntervalText } from '../music.js'
 import { playChord } from '../audio.js'
@@ -99,14 +100,15 @@ function pcName(pc) {
   return pc.step + suffix
 }
 
-async function start() {
-  if (selectedQualities.value.length === 0) {
+async function start(presetSettings) {
+  if (!presetSettings && selectedQualities.value.length === 0) {
     ElMessage.warning('请至少选择一种和弦品质')
     return
   }
   loading.value = true
   try {
-    const data = await api.createExercise('chord', { count: count.value, qualities: selectedQualities.value })
+    const settings = presetSettings || { count: count.value, qualities: selectedQualities.value }
+    const data = await api.createExercise('chord', settings)
     token.value = data.token
     questions.value = data.questions
     idx.value = 0
@@ -195,6 +197,13 @@ function again() {
   selectedMidis.clear()
   keyStates.value = {}
 }
+onMounted(() => {
+  if (pendingPreset.chord) {
+    const p = pendingPreset.chord
+    pendingPreset.chord = null
+    start(p)
+  }
+})
 </script>
 
 <style scoped>

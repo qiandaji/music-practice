@@ -47,19 +47,41 @@ export const api = {
   me: () => request('/api/auth/me'),
   changePassword: (oldPassword, newPassword) =>
     request('/api/auth/password', { method: 'POST', body: { oldPassword, newPassword } }),
+
   adminLogin: (password) => request('/api/admin/login', { method: 'POST', body: { password } }),
   adminLogout: () => request('/api/admin/logout', { method: 'POST' }),
   adminChangePassword: (oldPassword, newPassword) =>
     request('/api/admin/password', { method: 'POST', body: { oldPassword, newPassword } }),
   adminInviteCodes: () => request('/api/admin/invite-codes'),
-  adminCreateInviteCode: (maxUses, expiresAt) =>
-    request('/api/admin/invite-codes', { method: 'POST', body: { maxUses, expiresAt } }),
+  adminCreateInviteCode: (maxUses, expiresAt, kind) =>
+    request('/api/admin/invite-codes', { method: 'POST', body: { maxUses, expiresAt, kind: kind || 'student' } }),
   adminDeleteInviteCode: (id) => request('/api/admin/invite-codes/' + id, { method: 'DELETE' }),
+  adminGetTeachers: () => request('/api/admin/teachers'),
+  adminUpdateTeacher: (teacherId, { expiresAt, inviteQuota }) =>
+    request('/api/admin/teachers/' + teacherId, { method: 'PUT', body: { expiresAt, inviteQuota } }),
   adminStats: () => request('/api/admin/stats'),
   adminUserExercises: (userId) => request('/api/admin/stats/' + userId),
   adminDeleteUser: (id) => request('/api/admin/users/' + id, { method: 'DELETE' }),
   adminClearUserExercises: (id) => request('/api/admin/users/' + id + '/exercises', { method: 'DELETE' }),
   adminClearAllStats: () => request('/api/admin/stats', { method: 'DELETE' }),
+  adminDeleteBankQuestion: (id) => request('/api/admin/bank-questions/' + id, { method: 'DELETE' }),
+
+  teacherGetCodes: () => request('/api/teacher/invite-codes'),
+  teacherCreateCode: (maxUses, expiresAt) =>
+    request('/api/teacher/invite-codes', { method: 'POST', body: { maxUses, expiresAt } }),
+  teacherDeleteCode: (id) => request('/api/teacher/invite-codes/' + id, { method: 'DELETE' }),
+  teacherGetStudents: () => request('/api/teacher/students'),
+  teacherGetStudent: (studentId) => request('/api/teacher/students/' + studentId),
+  teacherGetAssignments: (studentId) =>
+    request('/api/teacher/assignments' + (studentId ? '?studentId=' + encodeURIComponent(studentId) : '')),
+  teacherPutAssignments: (body) =>
+    request('/api/teacher/assignments', { method: 'PUT', body }),
+  teacherGetBankQuestions: () => request('/api/teacher/bank-questions'),
+  teacherCreateBankQuestion: (mode, input) =>
+    request('/api/teacher/bank-questions', { method: 'POST', body: { mode, input } }),
+  teacherDeleteBankQuestion: (id) => request('/api/teacher/bank-questions/' + id, { method: 'DELETE' }),
+
+  myGetAssignments: () => request('/api/my/assignments'),
   createExercise: (mode, settings) =>
     request('/api/exercises', { method: 'POST', body: { mode, settings } }),
   completeExercise: (token, answers, durationMs) =>

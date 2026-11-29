@@ -525,3 +525,132 @@ export function judgeScale(expectedNotes, notes) {
   }
   return correct;
 }
+
+function bankError(message) {
+  const e = new Error(message);
+  e.isBankError = true;
+  return e;
+}
+
+function isBankPitch(p) {
+  return isPitch(p) && p.alter >= -2 && p.alter <= 2;
+}
+
+export function buildBankQuestion(mode, input) {
+  if (!input || typeof input !== 'object') throw bankError('input 格式无效');
+  if (mode === 'staff') {
+    if (input.type === 'note') {
+      const pitch = input.pitch;
+      if (!isBankPitch(pitch)) throw bankError('staff.note.pitch 不合法');
+      const midi = pitchToMidi(pitch);
+      if (midi < RANGE.minMidi || midi > RANGE.maxMidi) throw bankError('staff.note.pitch 超出音域');
+      return {
+        prompt: { type: 'note', clef: midi >= 60 ? 'treble' : 'bass', pitch },
+        answer: { notes: [pitch] },
+      };
+    }
+    if (input.type === 'chord') {
+      const notes = input.notes;
+      if (!Array.isArray(notes) || notes.length < 2 || notes.length > 10) {
+        throw bankError('staff.chord.notes 需为 2–10 个音');
+      }
+      const midis = [];
+      for (const n of notes) {
+        if (!isBankPitch(n)) throw bankError('staff.chord.notes 含非法音');
+        const m = pitchToMidi(n);
+        if (m < RANGE.minMidi || m > RANGE.maxMidi) throw bankError('staff.chord.notes 超出音域');
+        midis.push(m);
+      }
+      for (let i = 1; i < midis.length; i++) {
+        if (midis[i] <= midis[i - 1]) throw bankError('staff.chord.notes 须按音高严格升序');
+      }
+      for (let i = 0; i < notes.length; i++) {
+        for (let j = i + 1; j < notes.length; j++) {
+          if (notes[i].octave === notes[j].octave && notes[i].step === notes[j].step) {
+            throw bankError('staff.chord.notes 同八度内同字母音不能重复');
+          }
+        }
+      }
+      return { prompt: { type: 'chord', notes }, answer: { notes } };
+    }
+    throw bankError('staff.input.type 必须为 note 或 chord');
+  }
+  if (mode === 'chord') {
+    if (input.type === 'symbol') {
+      const root = CHORD_ROOTS.find((r) => r.step === input.root?.step && r.alter === input.root?.alter);
+      if (!root) throw bankError('chord.symbol.root 拼写不合法');
+      const quality = CHORD_QUALITIES.find((q) => q.suffix === input.suffix);
+      if (!quality) throw bankError('chord.symbol.suffix 不合法');
+      return {
+        prompt: { type: 'chord', symbol: chordSymbolFor(root, quality), nameZh: chordNameZh(root, quality) },
+        answer: { pitchClasses: chordTones(root, quality) },
+      };
+    }
+    if (input.type === 'custom') {
+      const symbol = input.symbol;
+      const nameZh = input.nameZh;
+      const pitchClasses = input.pitchClasses;
+      if (typeof symbol !== 'string' || !symbol.trim() || symbol.length > 16) {
+        throw bankError('chord.custom.symbol 需为非空且不超过 16 字符');
+      }
+      if (typeof nameZh !== 'string' || !nameZh.trim() || nameZh.length > 16) {
+        throw bankError('chord.custom.nameZh 需为非空且不超过 16 字符');
+      }
+      if (!Array.isArray(pitchClasses) || pitchClasses.length < 3 || pitchClasses.length > 7) {
+        throw bankError('chord.custom.pitchClasses 需为 3–7 项');
+      }
+      const pcs = new Set();
+      for (const p of pitchClasses) {
+        if (!p || typeof p !== 'object' || typeof p.step !== 'string' || !Object.hasOwn(LETTER_PC, p.step)
+          || !Number.isInteger(p.alter) || p.alter < -2 || p.alter > 2) {
+          throw bankError('chord.custom.pitchClasses 含非法项');
+        }
+        const pc = pitchToPc(p);
+        if (pcs.has(pc)) throw bankError('chord.custom.pitchClasses 含重复音级');
+        pcs.add(pc);
+      }
+      return {
+        prompt: { type: 'chord', symbol: symbol.trim(), nameZh: nameZh.trim() },
+        answer: { pitchClasses },
+      };
+    }
+    throw bankError('chord.input.type 必须为 symbol 或 custom');
+  }
+  if (mode === 'scale') {
+    const root = CHORD_ROOTS.find((r) => r.name === input.rootName);
+    if (!root) throw bankError('scale.rootName 不合法');
+    if (!SCALE_CATEGORIES.includes(input.category)) throw bankError('scale.category 不合法');
+    const item = scaleItems([input.category])[0];
+    const notes = scaleNoteSpellings(root, item).map((p) => ({ ...p, octave: 4 }));
+    return {
+      prompt: { type: 'scale', name: root.name + ' ' + item.name },
+      answer: { notes },
+    };
+  }
+  if (mode === 'interval') {
+    const root = CHORD_ROOTS.find((r) => r.name === input.rootName);
+    if (!root) throw bankError('interval.rootName 不合法');
+    const item = INTERVAL_TABLE.find((i) => i.name === input.intervalName);
+    if (!item) throw bankError('interval.intervalName 不合法');
+    if (input.direction !== 'up' && input.direction !== 'down') throw bankError('interval.direction 不合法');
+    const rootPc = mod12(LETTER_PC[root.step] + root.alter);
+    const target = intervalTargetPitch(root, item.degree, item.semitones, input.direction);
+    const rootNote = { step: root.step, alter: root.alter, octave: 4 };
+    const targetNote = { ...target, octave: 4 };
+    return {
+      prompt: {
+        type: 'interval',
+        rootName: root.name,
+        rootPc,
+        intervalName: item.name,
+        semitones: item.semitones,
+        degree: item.degree,
+        direction: input.direction,
+      },
+      answer: {
+        pitchClasses: input.direction === 'up' ? [rootNote, targetNote] : [targetNote, rootNote],
+      },
+    };
+  }
+  throw bankError('mode 无效');
+}

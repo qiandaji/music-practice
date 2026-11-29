@@ -14,7 +14,7 @@
           </el-radio-group>
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" :loading="loading" @click="start">开始练习</el-button>
+          <el-button type="primary" :loading="loading" @click="start()">开始练习</el-button>
         </el-form-item>
       </el-form>
       <p class="hint">显示「根音 上方/下方 音程名」，在键盘上选出根音与目标音两个音（顺序与八度不限）。</p>
@@ -52,8 +52,9 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api.js'
+import { pendingPreset } from '../store.js'
 import PianoKeyboard from '../components/PianoKeyboard.vue'
 import { midiToPitch, pitchToPc, pitchClassLabel } from '../music.js'
 import { playChord } from '../audio.js'
@@ -82,10 +83,11 @@ const durationText = computed(() => {
   return Math.floor(s / 60) + ' 分 ' + (s % 60) + ' 秒'
 })
 
-async function start() {
+async function start(presetSettings) {
   loading.value = true
   try {
-    const data = await api.createExercise('interval', { count: count.value, difficulty: difficulty.value })
+    const settings = presetSettings || { count: count.value, difficulty: difficulty.value }
+    const data = await api.createExercise('interval', settings)
     token.value = data.token
     questions.value = data.questions
     idx.value = 0
@@ -177,6 +179,13 @@ function again() {
   selectedMidis.clear()
   keyStates.value = {}
 }
+onMounted(() => {
+  if (pendingPreset.interval) {
+    const p = pendingPreset.interval
+    pendingPreset.interval = null
+    start(p)
+  }
+})
 </script>
 
 <style scoped>

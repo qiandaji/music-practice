@@ -97,17 +97,47 @@ function verifyCookie(req, name) {
   }
 }
 
+function expiryError(row) {
+  const now = Date.now();
+  if (row.role === 'teacher') {
+    if (row.expires_at !== null && row.expires_at <= now) {
+      return { code: 'ACCOUNT_EXPIRED', message: '账号已过期' };
+    }
+    return null;
+  }
+  if (row.role === 'student' && row.teacher_id !== null && row.teacher_id !== undefined) {
+    const teacher = db.prepare('SELECT expires_at FROM users WHERE id = ?').get(row.teacher_id);
+    if (teacher && teacher.expires_at !== null && teacher.expires_at <= now) {
+      return { code: 'GROUP_EXPIRED', message: '教师组已过期' };
+    }
+  }
+  return null;
+}
+
 export function requireUser(req, res, next) {
   const data = verifyCookie(req, 'mp_session');
   if (!data || !Number.isInteger(data.uid)) {
     return res.status(401).json({ error: { code: 'UNAUTHORIZED', message: '请先登录' } });
   }
-  const row = db.prepare('SELECT id, username FROM users WHERE id = ?').get(data.uid);
+  const row = db.prepare('SELECT id, username, role, teacher_id, expires_at FROM users WHERE id = ?').get(data.uid);
   if (!row) {
     return res.status(401).json({ error: { code: 'UNAUTHORIZED', message: '请先登录' } });
   }
-  req.user = { id: row.id, username: row.username };
+  const exp = expiryError(row);
+  if (exp) {
+    return res.status(403).json({ error: exp });
+  }
+  req.user = { id: row.id, username: row.username, role: row.role, teacherId: row.teacher_id };
   next();
+}
+
+export function requireTeacher(req, res, next) {
+  requireUser(req, res, () => {
+    if (req.user.role !== 'teacher') {
+      return res.status(403).json({ error: { code: 'FORBIDDEN', message: '需要教师身份' } });
+    }
+    next();
+  });
 }
 
 export function requireAdmin(req, res, next) {
