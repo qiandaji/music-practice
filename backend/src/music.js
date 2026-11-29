@@ -68,7 +68,7 @@ export function chordTones(root, quality) {
   const out = [];
   for (const [deg, alt] of quality.tones) {
     const letter = LETTERS[(rootIdx + deg - 1) % 7];
-    const naturalPc = mod12(LETTER_PC[root.step] + MAJOR_SCALE[deg - 1]);
+    const naturalPc = mod12(LETTER_PC[root.step] + MAJOR_SCALE[(deg - 1) % 7]);
     let diff = (naturalPc - LETTER_PC[letter] + 12) % 12;
     if (diff > 6) diff -= 12;
     const alter = root.alter + diff + alt;
@@ -127,47 +127,24 @@ const STAFF_RANGES = {
   basic: { min: 59, max: 84 },
   entry: { min: 53, max: 89 },
 };
-const ADV_SINGLE_MIN = 40;
-const ADV_SINGLE_MAX = 61;
-const ADV_DOUBLE_MIN = 40;
-const ADV_DOUBLE_MAX = 50;
-
-const ADV_CHORDS_4 = [
-  { pcs: [0, 4, 7, 10] },
-  { pcs: [0, 4, 7, 11] },
-  { pcs: [0, 3, 7, 10] },
-  { pcs: [0, 3, 6, 10] },
-  { pcs: [0, 3, 6, 9] },
+const ADV_EXT_QUALITIES = [
+  { pcs: [0, 4, 7, 10, 2], tones: [[1, 0], [3, 0], [5, 0], [7, -1], [9, 0]] },
+  { pcs: [0, 4, 7, 11, 2], tones: [[1, 0], [3, 0], [5, 0], [7, 0], [9, 0]] },
+  { pcs: [0, 3, 7, 10, 2], tones: [[1, 0], [3, -1], [5, 0], [7, -1], [9, 0]] },
+  { pcs: [0, 4, 7, 10, 2, 5], tones: [[1, 0], [3, 0], [5, 0], [7, -1], [9, 0], [11, 0]] },
+  { pcs: [0, 4, 7, 11, 2, 5], tones: [[1, 0], [3, 0], [5, 0], [7, 0], [9, 0], [11, 0]] },
+  { pcs: [0, 3, 7, 10, 2, 5], tones: [[1, 0], [3, -1], [5, 0], [7, -1], [9, 0], [11, 0]] },
+  { pcs: [0, 4, 7, 10, 2, 5, 9], tones: [[1, 0], [3, 0], [5, 0], [7, -1], [9, 0], [11, 0], [13, 0]] },
+  { pcs: [0, 4, 7, 11, 2, 5, 9], tones: [[1, 0], [3, 0], [5, 0], [7, 0], [9, 0], [11, 0], [13, 0]] },
+  { pcs: [0, 3, 7, 10, 2, 5, 9], tones: [[1, 0], [3, -1], [5, 0], [7, -1], [9, 0], [11, 0], [13, 0]] },
 ];
-const ADV_CHORDS_5 = [
-  { pcs: [0, 4, 7, 10, 2] },
-  { pcs: [0, 4, 7, 11, 2] },
-  { pcs: [0, 3, 7, 10, 2] },
-];
-const ADV_CHORDS_6 = [
-  { pcs: [0, 4, 7, 10, 2, 5] },
-  { pcs: [0, 4, 7, 11, 2, 5] },
-  { pcs: [0, 3, 7, 10, 2, 5] },
-];
-const ADV_CHORDS_7 = [
-  { pcs: [0, 4, 7, 10, 2, 5, 9] },
-  { pcs: [0, 4, 7, 11, 2, 5, 9] },
-  { pcs: [0, 3, 7, 10, 2, 5, 9] },
-];
-const ADV_TABLES = { 4: ADV_CHORDS_4, 5: ADV_CHORDS_5, 6: ADV_CHORDS_6, 7: ADV_CHORDS_7 };
-const ADV_DOUBLE_FALLBACK = {
-  8: { li: 4, ui: 4, off: 4 },
-  9: { li: 2, ui: 2, off: 6 },
-  10: { li: 1, ui: 1, off: 6 },
+const ADV_TABLES = {
+  4: CHORD_QUALITIES.filter((q) => q.pcs.length === 4),
+  5: ADV_EXT_QUALITIES.filter((q) => q.pcs.length === 5),
+  6: ADV_EXT_QUALITIES.filter((q) => q.pcs.length === 6),
+  7: ADV_EXT_QUALITIES.filter((q) => q.pcs.length === 7),
 };
-
-function randomMidiForPc(min, max, pc, rng) {
-  const candidates = [];
-  for (let m = min; m <= max; m++) {
-    if (mod12(m) === pc) candidates.push(m);
-  }
-  return candidates[Math.floor(rng() * candidates.length)];
-}
+const ADV_EXTENDED = ADV_EXT_QUALITIES.filter((q) => q.pcs.length === 7);
 
 function randomPitchInRange(min, max, rng) {
   const pc = Math.floor(rng() * 12);
@@ -179,47 +156,56 @@ function randomPitchInRange(min, max, rng) {
   return { pitch: midiToPitch(midi), midi };
 }
 
-function advancedSingleChord(n, rng) {
-  const table = ADV_TABLES[n][Math.floor(rng() * ADV_TABLES[n].length)];
-  const rootPc = Math.floor(rng() * 12);
-  const rootMidi = randomMidiForPc(ADV_SINGLE_MIN, ADV_SINGLE_MAX, rootPc, rng);
-  const pcs = [...table.pcs].sort((a, b) => a - b);
-  let midis = pcs.map(pc => rootMidi + pc);
-  if (midis[midis.length - 1] > RANGE.maxMidi) {
-    midis = midis.map(m => m - 12);
-    if (midis[0] < RANGE.minMidi) midis = midis.map(m => m + 12);
-  }
-  return { midis, key: n + ':' + table.pcs.join(',') + ':' + rootMidi };
+function rootByPc(rootPc) {
+  return CHORD_ROOTS.find((r) => mod12(LETTER_PC[r.step] + r.alter) === rootPc);
 }
 
-function advancedDoubleChord(n, rng) {
-  const lowerTables = n === 8 ? ADV_CHORDS_4 : ADV_CHORDS_5;
-  const upperTables = n === 8 || n === 9 ? ADV_CHORDS_4 : ADV_CHORDS_5;
-  let li = 0;
-  let ui = 0;
-  let off = 4;
-  for (let tries = 0; tries < 200; tries++) {
-    li = Math.floor(rng() * lowerTables.length);
-    ui = Math.floor(rng() * upperTables.length);
-    off = 4 + Math.floor(rng() * 5);
-    const set = new Set();
-    for (const pc of lowerTables[li].pcs) set.add(mod12(pc));
-    for (const pc of upperTables[ui].pcs) set.add(mod12(pc + off));
-    if (set.size === n) break;
-    if (tries === 199) {
-      const fb = ADV_DOUBLE_FALLBACK[n];
-      li = fb.li;
-      ui = fb.ui;
-      off = fb.off;
-    }
+function placeChord(root, tones, lo, hi, rng) {
+  const rootPc = mod12(LETTER_PC[root.step] + root.alter);
+  const offsets = tones.map((t) => mod12(mod12(LETTER_PC[t.step] + t.alter) - rootPc));
+  const span = Math.max(...offsets);
+  const first = lo + mod12(rootPc - lo);
+  const top = hi - span;
+  const count = Math.max(1, Math.floor((top - first) / 12) + 1);
+  const rootMidi = first + 12 * Math.floor(rng() * count);
+  const midis = offsets.map((o) => rootMidi + o);
+  const notes = tones
+    .map((t, i) => ({ ...t, octave: (midis[i] - (LETTER_PC[t.step] + t.alter)) / 12 - 1 }))
+    .sort((a, b) => pitchToMidi(a) - pitchToMidi(b));
+  return { midis: midis.sort((a, b) => a - b), notes };
+}
+
+function advancedSingleChord(n, rng) {
+  const table = ADV_TABLES[n];
+  const quality = table[Math.floor(rng() * table.length)];
+  const root = rootByPc(Math.floor(rng() * 12));
+  const { midis, notes } = placeChord(root, chordTones(root, quality), RANGE.minMidi, RANGE.maxMidi, rng);
+  return { notes, key: midis.join(',') };
+}
+
+function advancedExtendedChord(n, rng) {
+  const quality = ADV_EXTENDED[Math.floor(rng() * ADV_EXTENDED.length)];
+  const root = rootByPc(Math.floor(rng() * 12));
+  const { midis, notes } = placeChord(root, chordTones(root, quality), RANGE.minMidi, RANGE.maxMidi, rng);
+  const extra = n - midis.length;
+  const idxs = midis.map((_, i) => i);
+  for (let i = idxs.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [idxs[i], idxs[j]] = [idxs[j], idxs[i]];
   }
-  const lowerRoot = ADV_DOUBLE_MIN + Math.floor(rng() * (ADV_DOUBLE_MAX - ADV_DOUBLE_MIN + 1));
-  const upperRoot = lowerRoot + off;
-  const midis = [];
-  for (const pc of lowerTables[li].pcs) midis.push(lowerRoot + pc);
-  for (const pc of upperTables[ui].pcs) midis.push(upperRoot + pc);
-  midis.sort((a, b) => a - b);
-  return { midis, key: n + ':' + midis.join(',') };
+  const extraNotes = [];
+  const used = new Set(midis);
+  for (const i of idxs) {
+    if (extraNotes.length >= extra) break;
+    const up = midis[i] + 12 <= RANGE.maxMidi;
+    const m = up ? midis[i] + 12 : midis[i] - 12;
+    if (used.has(m) || m < RANGE.minMidi) continue;
+    const base = notes.find((nb) => pitchToMidi(nb) === midis[i]);
+    extraNotes.push({ ...base, octave: base.octave + (up ? 1 : -1) });
+    used.add(m);
+  }
+  const allNotes = [...notes, ...extraNotes].sort((a, b) => pitchToMidi(a) - pitchToMidi(b));
+  return { notes: allNotes, key: allNotes.map(pitchToMidi).join(',') };
 }
 
 function entryChord(rng) {
@@ -248,10 +234,9 @@ export function generateStaffQuestions(count, difficulty = 'basic', rng = Math.r
   while (questions.length < count) {
     if (difficulty === 'advanced') {
       const n = 4 + Math.floor(rng() * 7);
-      const { midis, key } = n <= 7 ? advancedSingleChord(n, rng) : advancedDoubleChord(n, rng);
+      const { notes, key } = n <= 7 ? advancedSingleChord(n, rng) : advancedExtendedChord(n, rng);
       if (seen.has(key)) continue;
       seen.add(key);
-      const notes = midis.map(midiToPitch);
       questions.push({
         id: questions.length,
         prompt: { type: 'chord', notes },

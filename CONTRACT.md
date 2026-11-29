@@ -21,7 +21,7 @@ pitch = { step: 'C'|'D'|'E'|'F'|'G'|'A'|'B', alter: 整数(-2..2)，octave: 整�
 ## 4. 数据模型（SQLite，WAL）
 users(id INTEGER PK, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, salt TEXT NOT NULL, created_at INTEGER NOT NULL)
 invite_codes(id INTEGER PK, code TEXT UNIQUE NOT NULL, max_uses INTEGER NOT NULL, used_count INTEGER NOT NULL DEFAULT 0, expires_at INTEGER, created_at INTEGER NOT NULL)
-exercises(id INTEGER PK, user_id INTEGER NOT NULL REFERENCES users(id), mode TEXT NOT NULL CHECK(mode IN ('staff','chord','scale')), settings TEXT NOT NULL, total_notes INTEGER NOT NULL, correct_notes INTEGER NOT NULL, duration_ms INTEGER NOT NULL, created_at INTEGER NOT NULL)
+exercises(id INTEGER PK, user_id INTEGER NOT NULL REFERENCES users(id), mode TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval')), settings TEXT NOT NULL, total_notes INTEGER NOT NULL, correct_notes INTEGER NOT NULL, duration_ms INTEGER NOT NULL, created_at INTEGER NOT NULL)
 （管理员不落 users 表：密码走 ADMIN_PASSWORD，见 §5。）
 
 ## 5. 认证
@@ -87,17 +87,13 @@ GET /api/health -> 200 {ok:true}（无需登录）
   basic（基础）：单音，MIDI 59–84（B3–C6，上加二线与下加二线之间），12 半音等概率（含临时升降记号）。
   entry（入门）：单音与和弦混合（约各半随机），MIDI 53–89（F3–F6，上加五线与下加五线之间）；单音 12 半音等概率（含临时升降记号）；和弦为三和弦/七和弦（3–4 音，最多 4 音），按相对根音音程正确拼写（重升/重降如实保留），音域同样 53–89。
   advanced（进阶）：多音和弦，4–10 个音（音数 n 等概率），大谱表渲染。
-- advanced 和弦生成：
-  · 单和弦表（pcs 为相对根音的音级，共 n 个去重音级）：
-    n=4：属七 [0,4,7,10]、大七 [0,4,7,11]、小七 [0,3,7,10]、半减七 [0,3,6,10]、减七 [0,3,6,9]，等概率
-    n=5：属九 [0,4,7,10,2]、大九 [0,4,7,11,2]、小九 [0,3,7,10,2]，等概率
-    n=6：属十一 [0,4,7,10,2,5]、大十一 [0,4,7,11,2,5]、小十一 [0,3,7,10,2,5]，等概率
-    n=7：属十三 [0,4,7,10,2,5,9]、大十三 [0,4,7,11,2,5,9]、小十三 [0,3,7,10,2,5,9]，等概率
-    n=8：下方七和弦（4 音，n=4 表抽）+ 上方七和弦（4 音，n=4 表抽），上方根音 = 下方根音 + 4..8 半音，合并去重音级数须 = 8，否则重抽（最多 200 次）
-    n=9：下方九和弦（5 音，n=5 表抽）+ 上方七和弦（4 音），规则同上，去重 = 9
-    n=10：下方九和弦（5 音）+ 上方九和弦（5 音），规则同上，去重 = 10
-  · 根音 12 音级等概率；单和弦（n<=7）根音 midi 在 40..61 随机；各音按音级从根音起向上就近叠置（音级低于根音者 +12），若最高音 >84 则整体下移八度使其 <=84 且最低音 >=40。
-  · 双和弦（n>=8）下方根音 midi 在 40..50 随机，上方根音 = 下方根音 + 4..8 半音；两组各自叠置后合并，全部音须落在 40..84，否则重抽。
+- advanced 和弦生成（真实和弦拼写，遵循音乐理论；同八度内字母不重复）：
+  · n=4：属七 [0,4,7,10]、大七 [0,4,7,11]、小七 [0,3,7,10]、半减七 [0,3,6,10]、减七 [0,3,6,9]，等概率
+  · n=5：属九 [0,4,7,10,2]、大九 [0,4,7,11,2]、小九 [0,3,7,10,2]，等概率
+  · n=6：属十一 [0,4,7,10,2,5]、大十一 [0,4,7,11,2,5]、小十一 [0,3,7,10,2,5]，等概率
+  · n=7：属十三 [0,4,7,10,2,5,9]、大十三 [0,4,7,11,2,5,9]、小十三 [0,3,7,10,2,5,9]，等概率
+  · n=8..10：7 音十三和弦（n=7 表）全部 7 音 + (n-7) 个同和弦音的八度加倍音（优先 +12，超 84 则 −12，音域 40–84，去重）。
+  · 根音 12 音级等概率（CHORD_ROOTS 固定拼写）；各音按相对根音的音程度数推导字母与 alter（9/11/13 度用 MAJOR_SCALE[(deg-1)%7]，重升/重降如实保留）；根音 midi 在音域内同音级的八度随机；音符按音高升序；同八度内字母不重复，n<=7 时字母全异。
 - 单音题 prompt {type:'note', clef:'treble'|'bass', pitch}；clef 规则：pitch >= C4 用 treble，否则 bass。
 - 和弦题 prompt {type:'chord', notes:[pitch×n]}（不携带单一 clef；前端按 midi>=60 进高音谱、<60 进低音谱渲染大谱表）。
 - answer：单音 {notes:[pitch]}；和弦 {notes:[pitch×n]}（与 prompt 相同）。

@@ -121,6 +121,16 @@ test('staff 难度：basic 单音范围、entry 单音+和弦(≤4音)、advance
     assert.deepEqual(q.answer.notes, q.prompt.notes);
     const mids = q.prompt.notes.map(pitchToMidi);
     assert.ok(mids.every(m => m >= RANGE.minMidi && m <= RANGE.maxMidi), 'midi 越界 ' + mids);
+    assert.ok(q.prompt.notes.every(t => t.alter >= -2 && t.alter <= 2), 'advanced alter 越界 ' + JSON.stringify(q.prompt.notes));
+    const perOctave = new Set();
+    for (const t of q.prompt.notes) {
+      const k = t.step + '|' + t.octave;
+      assert.ok(!perOctave.has(k), 'advanced 同八度同字母冲突 ' + k + ' in ' + JSON.stringify(q.prompt.notes));
+      perOctave.add(k);
+    }
+    if (n <= 7) {
+      assert.equal(new Set(q.prompt.notes.map(t => t.step)).size, n, 'advanced n≤7 字母应全异 ' + JSON.stringify(q.prompt.notes));
+    }
     keys.add(mids.join(','));
   }
   assert.equal(keys.size, 20);
