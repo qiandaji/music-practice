@@ -58,6 +58,7 @@ const views = {
   chord: defineAsyncComponent(() => import('./views/ChordPracticeView.vue')),
   scale: defineAsyncComponent(() => import('./views/ScalePracticeView.vue')),
   interval: defineAsyncComponent(() => import('./views/IntervalPracticeView.vue')),
+  recognize: defineAsyncComponent(() => import('./views/RecognizePracticeView.vue')),
   teacher: defineAsyncComponent(() => import('./views/TeacherView.vue')),
   admin: defineAsyncComponent(() => import('./views/AdminView.vue')),
 }

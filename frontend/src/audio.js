@@ -13,6 +13,7 @@ export function ensureAudio() {
 const PARTIAL_GAINS = [0.6, 0.25, 0.12, 0.06]
 
 function schedulePianoNote(ac, midi, t, dur) {
+  if (!Number.isFinite(midi)) return
   const freq = 440 * Math.pow(2, (midi - 69) / 12)
   PARTIAL_GAINS.forEach((amp, i) => {
     const osc = ac.createOscillator()

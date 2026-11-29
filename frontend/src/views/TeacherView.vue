@@ -78,6 +78,7 @@
                 <el-option label="功能谱" value="chord" />
                 <el-option label="音阶" value="scale" />
                 <el-option label="音程" value="interval" />
+                <el-option label="音程与和弦" value="recognize" />
               </el-select>
               <el-radio-group v-model="assignAddKind">
                 <el-radio-button value="bank">从题库勾选</el-radio-button>
@@ -96,7 +97,14 @@
                 <el-form-item label="题目数量">
                   <el-input-number v-model="planCount" :min="5" :max="20" />
                 </el-form-item>
-                <el-form-item v-if="assignAddMode === 'staff' || assignAddMode === 'interval'" label="难度">
+                <el-form-item v-if="assignAddMode === 'recognize'" label="题型">
+                  <el-radio-group v-model="planType">
+                    <el-radio value="interval">音程</el-radio>
+                    <el-radio value="triad">三和弦</el-radio>
+                    <el-radio value="seventh">四和弦</el-radio>
+                  </el-radio-group>
+                </el-form-item>
+                <el-form-item v-if="assignAddMode === 'staff' || assignAddMode === 'interval' || (assignAddMode === 'recognize' && planType === 'interval')" label="难度">
                   <el-radio-group v-model="planDifficulty">
                     <el-radio value="basic">基础</el-radio>
                     <el-radio value="entry">入门</el-radio>
@@ -131,8 +139,11 @@
                   <el-option label="功能谱" value="chord" />
                   <el-option label="音阶" value="scale" />
                   <el-option label="音程" value="interval" />
+                  <el-option label="音程与和弦" value="recognize" />
                 </el-select>
                 <el-button size="small" type="primary" @click="openBankDialog">添加题目</el-button>
+                <input ref="xmlInput" type="file" accept=".xml,.musicxml,text/xml" style="display:none" @change="onXmlPicked" />
+                <el-button size="small" @click="xmlInput.click()">上传乐谱 XML</el-button>
               </div>
             </div>
             <el-table :data="filteredBank" border>
@@ -223,6 +234,7 @@
               <el-radio-button value="chord">功能谱</el-radio-button>
               <el-radio-button value="scale">音阶</el-radio-button>
               <el-radio-button value="interval">音程</el-radio-button>
+              <el-radio-button value="recognize">音程与和弦</el-radio-button>
             </el-radio-group>
           </el-form-item>
 
@@ -323,7 +335,7 @@
             </el-form-item>
           </template>
 
-          <template v-else>
+          <template v-else-if="bankMode === 'interval'">
             <el-form-item label="根音">
               <el-select v-model="bankForm.rootName" style="width:120px">
                 <el-option v-for="r in CHORD_ROOTS" :key="r.name" :label="r.name" :value="r.name" />
@@ -341,10 +353,51 @@
               </el-radio-group>
             </el-form-item>
           </template>
+
+          <template v-else>
+            <el-form-item label="谱面编辑器">
+              <RecognizeStaffEditor v-model:notes="bankForm.recNotes" />
+            </el-form-item>
+            <el-form-item label="推导预览">
+              <span>{{ recognizePreview }}</span>
+            </el-form-item>
+          </template>
         </el-form>
         <template #footer>
           <el-button @click="bankDialog = false">取消</el-button>
           <el-button type="primary" :loading="bankLoading" @click="submitBankQuestion">添加</el-button>
+        </template>
+      </el-dialog>
+
+      <el-dialog v-model="xmlDialog" title="MusicXML 上传候选" width="720px">
+        <p v-if="xmlSkipped" class="hint">已跳过 {{ xmlSkipped }} 个无法识别的音符聚簇。</p>
+        <el-table :data="xmlCandidates" border>
+          <el-table-column width="60">
+            <template #default="{ row }">
+              <el-checkbox v-if="row.ok" v-model="row.checked" />
+              <span v-else>—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="音符" min-width="180">
+            <template #default="{ row }">{{ (row.notes || []).map(pitchClassLabel).join(' · ') }}</template>
+          </el-table-column>
+          <el-table-column label="推导结果" min-width="200">
+            <template #default="{ row }">
+              <span v-if="row.answer && row.answer.intervalName">音程：{{ row.answer.intervalName }}</span>
+              <span v-else-if="row.answer && row.answer.symbol">和弦：{{ row.answer.symbol }}</span>
+              <span v-else>—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" min-width="180">
+            <template #default="{ row }">
+              <el-tag v-if="row.ok" type="success">可导入</el-tag>
+              <el-tag v-else type="danger">{{ row.reason || '无法识别' }}</el-tag>
+            </template>
+          </el-table-column>
+        </el-table>
+        <template #footer>
+          <el-button @click="xmlDialog = false">取消</el-button>
+          <el-button type="primary" :loading="xmlImporting" @click="importXmlCandidates">导入勾选项</el-button>
         </template>
       </el-dialog>
     </template>
@@ -355,7 +408,8 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api.js'
 import { state, go } from '../store.js'
-import { pitchClassLabel } from '../music.js'
+import { pitchClassLabel, recognizePreviewText, recognizeTypeFor } from '../music.js'
+import RecognizeStaffEditor from '../components/RecognizeStaffEditor.vue'
 
 const STEPS = ['C', 'D', 'E', 'F', 'G', 'A', 'B']
 const ALTERS = [-2, -1, 0, 1, 2]
@@ -397,8 +451,9 @@ const INTERVAL_NAMES = [
   '小二度', '大二度', '小三度', '大三度', '纯四度', '三全音', '纯五度', '小六度', '大六度', '小七度', '大七度', '纯八度',
   '小九度', '大九度', '小十度', '大十度', '纯十一度', '增十一度', '纯十二度', '小十三度', '大十三度', '小十四度', '大十四度', '纯十五度',
 ]
-const MODE_NAMES = { staff: '五线谱', chord: '功能谱', scale: '音阶', interval: '音程' }
+const MODE_NAMES = { staff: '五线谱', chord: '功能谱', scale: '音阶', interval: '音程', recognize: '音程与和弦' }
 const DIFF_NAMES = { basic: '基础', entry: '入门', advanced: '进阶' }
+const RECOGNIZE_TYPE_NAMES = { interval: '音程', triad: '三和弦', seventh: '四和弦' }
 const QUALITY_NAMES = { '': '大三', m: '小三', '°': '减三', '+': '增三', 7: '属七', '△7': '大七', m7: '小七', 'ø7': '半减七', '°7': '减七' }
 const CATEGORY_NAMES = {
   major: '自然大调', naturalMinor: '自然小调', harmonicMinor: '和声小调', melodicMinor: '旋律小调',
@@ -421,6 +476,7 @@ const assignAddMode = ref('staff')
 const assignAddKind = ref('bank')
 const planCount = ref(10)
 const planDifficulty = ref('basic')
+const planType = ref('interval')
 const planQualities = ref(QUALITIES.map((q) => q.suffix))
 const planCategories = ref(CATEGORIES.map((c) => c.value))
 const savingAssign = ref(false)
@@ -446,6 +502,7 @@ const bankForm = reactive({
   category: 'major',
   intervalName: '小二度',
   direction: 'up',
+  recNotes: [],
 })
 
 // 邀请码
@@ -454,6 +511,15 @@ const codeMaxUses = ref(10)
 const codeExpiresPicker = ref(null)
 const loadingCodes = ref(false)
 const lastQuota = ref(null)
+
+// MusicXML 上传
+const xmlInput = ref(null)
+const xmlDialog = ref(false)
+const xmlCandidates = ref([])
+const xmlSkipped = ref(0)
+const xmlImporting = ref(false)
+
+const recognizePreview = computed(() => recognizePreviewText(bankForm.recNotes))
 
 const quotaText = computed(() => {
   if (state.user && state.user.inviteQuota != null) return state.user.inviteQuota
@@ -500,6 +566,10 @@ function planSummary(mode, s) {
   if (mode === 'chord' && Array.isArray(s.qualities) && s.qualities.length) parts.push(s.qualities.map((q) => QUALITY_NAMES[q] || q).join('/'))
   if (mode === 'scale' && Array.isArray(s.categories) && s.categories.length) parts.push(s.categories.map((c) => CATEGORY_NAMES[c] || c).join('/'))
   if (mode === 'interval' && s.difficulty) parts.push(DIFF_NAMES[s.difficulty] || s.difficulty)
+  if (mode === 'recognize') {
+    if (s.type) parts.push(RECOGNIZE_TYPE_NAMES[s.type] || s.type)
+    if (s.type === 'interval' && s.difficulty) parts.push(DIFF_NAMES[s.difficulty] || s.difficulty)
+  }
   return parts.join(' · ')
 }
 function questionTitle(item) {
@@ -511,6 +581,9 @@ function questionTitle(item) {
   if (item.mode === 'chord' && p.symbol) return p.symbol + (p.nameZh ? ' ' + p.nameZh : '')
   if (item.mode === 'scale' && p.name) return p.name
   if (item.mode === 'interval' && p.rootName) return p.rootName + ' ' + (p.direction === 'up' ? '上方' : '下方') + (p.intervalName || '')
+  if (item.mode === 'recognize' && Array.isArray(p.notes)) {
+    return p.notes.map(pitchClassLabel).join('·') + ' ' + (RECOGNIZE_TYPE_NAMES[p.sub] || p.sub || '')
+  }
   return '题库题目'
 }
 function rootByName(name) {
@@ -578,6 +651,7 @@ function addPlanItem() {
   if (assignAddMode.value === 'staff') settings = { count: planCount.value, difficulty: planDifficulty.value }
   else if (assignAddMode.value === 'chord') settings = { count: planCount.value, qualities: planQualities.value }
   else if (assignAddMode.value === 'scale') settings = { count: planCount.value, categories: planCategories.value }
+  else if (assignAddMode.value === 'recognize') settings = { count: planCount.value, type: planType.value, ...(planType.value === 'interval' ? { difficulty: planDifficulty.value } : {}) }
   else settings = { count: planCount.value, difficulty: planDifficulty.value }
   assignItems.value.push({ kind: 'plan', mode: assignAddMode.value, settings })
 }
@@ -630,6 +704,7 @@ function openBankDialog() {
     category: 'major',
     intervalName: '小二度',
     direction: 'up',
+    recNotes: [],
   })
   bankMode.value = 'staff'
   bankDialog.value = true
@@ -656,9 +731,19 @@ function buildBankInput() {
   if (bankMode.value === 'scale') {
     return { rootName: bankForm.rootName, category: bankForm.category }
   }
+  if (bankMode.value === 'recognize') {
+    return {
+      type: recognizeTypeFor(bankForm.recNotes),
+      notes: bankForm.recNotes.map((n) => ({ step: n.step, alter: n.alter, octave: n.octave })),
+    }
+  }
   return { rootName: bankForm.rootName, intervalName: bankForm.intervalName, direction: bankForm.direction }
 }
 async function submitBankQuestion() {
+  if (bankMode.value === 'recognize' && (!bankForm.recNotes || bankForm.recNotes.length < 2 || bankForm.recNotes.length > 4)) {
+    ElMessage.warning('识别题需要 2–4 个音符')
+    return
+  }
   bankLoading.value = true
   try {
     await api.teacherCreateBankQuestion(bankMode.value, buildBankInput())
@@ -724,6 +809,53 @@ async function deleteCode(row) {
   } catch (e) {
     ElMessage.error(e.message)
   }
+}
+
+async function onXmlPicked(evt) {
+  const file = evt.target.files && evt.target.files[0]
+  evt.target.value = ''
+  if (!file) return
+  let text
+  try {
+    text = await file.text()
+  } catch (err) {
+    ElMessage.error('读取文件失败')
+    return
+  }
+  try {
+    const data = await api.parseBankQuestionsXml(text)
+    xmlCandidates.value = (data.candidates || []).map((c) => ({ ...c, checked: !!c.ok }))
+    xmlSkipped.value = Array.isArray(data.skipped) ? data.skipped.length : (data.skipped || 0)
+    xmlDialog.value = true
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+async function importXmlCandidates() {
+  const picked = xmlCandidates.value.filter((c) => c.ok && c.checked)
+  if (!picked.length) {
+    ElMessage.warning('请先勾选要导入的候选')
+    return
+  }
+  xmlImporting.value = true
+  let okCount = 0
+  let failCount = 0
+  let firstError = ''
+  for (const c of picked) {
+    try {
+      await api.teacherCreateBankQuestion('recognize', { type: c.type, notes: c.notes })
+      okCount += 1
+    } catch (e) {
+      failCount += 1
+      if (!firstError) firstError = e.message
+    }
+  }
+  xmlImporting.value = false
+  const msg = '已导入 ' + okCount + ' 题' + (failCount ? '，失败 ' + failCount + ' 题' + (firstError ? '（' + firstError + '）' : '') : '')
+  if (failCount) ElMessage.warning(msg)
+  else ElMessage.success(msg)
+  xmlDialog.value = false
+  await loadBankQuestions()
 }
 
 onMounted(() => {

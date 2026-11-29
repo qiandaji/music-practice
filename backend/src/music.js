@@ -526,6 +526,149 @@ export function judgeScale(expectedNotes, notes) {
   return correct;
 }
 
+const CHORD_ALIASES = [
+  ['maj7', '△7'],
+  ['m7b5', 'ø7'],
+  ['dim7', '°7'],
+  ['dim', '°'],
+  ['aug', '+'],
+];
+
+export function normalizeChordSymbol(sym) {
+  if (typeof sym !== 'string') return sym;
+  let s = sym.trim();
+  for (const [alias, canon] of CHORD_ALIASES) {
+    if (s.length > alias.length && s.endsWith(alias)) {
+      s = s.slice(0, -alias.length) + canon;
+    }
+  }
+  return s;
+}
+
+function spellNoteName(p) {
+  const acc = p.alter > 0 ? '#'.repeat(p.alter) : p.alter < 0 ? 'b'.repeat(-p.alter) : '';
+  return p.step + acc;
+}
+
+export function deriveRecognizeAnswer(notes) {
+  if (!Array.isArray(notes) || notes.length < 2 || notes.length > 4) {
+    return { ok: false, reason: 'CLUSTER_SIZE' };
+  }
+  const midis = [];
+  for (const n of notes) {
+    if (!isPitch(n)) return { ok: false, reason: notes.length === 2 ? 'UNKNOWN_INTERVAL' : 'UNKNOWN_CHORD' };
+    midis.push(pitchToMidi(n));
+  }
+  for (let i = 1; i < midis.length; i++) {
+    if (midis[i] <= midis[i - 1]) {
+      return { ok: false, reason: notes.length === 2 ? 'UNKNOWN_INTERVAL' : 'UNKNOWN_CHORD' };
+    }
+  }
+  if (notes.length === 2) {
+    const semitones = midis[1] - midis[0];
+    const lettersUp = (LETTERS.indexOf(notes[1].step) - LETTERS.indexOf(notes[0].step) + 7) % 7;
+    const degree = lettersUp + 1 + 7 * Math.floor(semitones / 12);
+    const item = INTERVAL_TABLE.find((i) => i.semitones === semitones && i.degree === degree);
+    if (!item) return { ok: false, reason: 'UNKNOWN_INTERVAL' };
+    return { ok: true, answer: { kind: 'interval', intervalName: item.name } };
+  }
+  const rootPc = pitchToPc(notes[0]);
+  const offsets = notes.map((n) => mod12(pitchToPc(n) - rootPc));
+  const offsetSet = new Set(offsets);
+  const quality = CHORD_QUALITIES.find((q) => q.pcs.length === notes.length
+    && q.pcs.every((pc) => offsetSet.has(pc)));
+  if (!quality) return { ok: false, reason: 'UNKNOWN_CHORD' };
+  const root = CHORD_ROOTS.find((r) => r.step === notes[0].step && r.alter === notes[0].alter);
+  const rootName = root ? root.name : spellNoteName(notes[0]);
+  return {
+    ok: true,
+    answer: { kind: 'chord', symbol: rootName + quality.suffix, nameZh: quality.nameZh },
+  };
+}
+
+function recognizeLoCandidates(pc, min, max) {
+  const out = [];
+  for (let m = min; m <= max; m++) {
+    if (mod12(m) === pc) out.push(m);
+  }
+  return out;
+}
+
+function pitchAtMidi(step, alter, midi) {
+  return { step, alter, octave: (midi - (LETTER_PC[step] + alter)) / 12 - 1 };
+}
+
+export function generateRecognizeQuestions(count, type = 'interval', difficulty = 'basic', rng = Math.random) {
+  if (type === 'interval') {
+    const allowed = INTERVAL_SEMITONE_SETS[difficulty] ?? INTERVAL_SEMITONE_SETS.basic;
+    const items = INTERVAL_TABLE.filter((i) => allowed.has(i.semitones));
+    const all = [];
+    for (const root of CHORD_ROOTS) {
+      for (const item of items) {
+        const rootPc = mod12(LETTER_PC[root.step] + root.alter);
+        const cands = recognizeLoCandidates(rootPc, 60, 84 - item.semitones);
+        if (cands.length === 0) continue;
+        all.push({ root, item, cands });
+      }
+    }
+    return sampleItems(count, all, rng, ({ root, item, cands }, id) => {
+      const lo = cands[Math.floor(rng() * cands.length)];
+      const hi = lo + item.semitones;
+      const target = intervalTargetPitch(root, item.degree, item.semitones, 'up');
+      return {
+        id,
+        prompt: {
+          type: 'recognize',
+          sub: 'interval',
+          notes: [pitchAtMidi(root.step, root.alter, lo), pitchAtMidi(target.step, target.alter, hi)],
+        },
+        answer: { kind: 'interval', intervalName: item.name },
+      };
+    });
+  }
+  const sub = type === 'triad' ? 'triad' : 'seventh';
+  const size = sub === 'triad' ? 3 : 4;
+  const qualities = CHORD_QUALITIES.filter((q) => q.pcs.length === size);
+  const all = [];
+  for (const root of CHORD_ROOTS) {
+    for (const quality of qualities) {
+      const tones = chordTones(root, quality);
+      const rootPc = mod12(LETTER_PC[root.step] + root.alter);
+      const offsets = tones.map((t) => mod12(mod12(LETTER_PC[t.step] + t.alter) - rootPc));
+      const span = Math.max(...offsets);
+      const loMax = sub === 'triad' ? Math.min(77, 84 - span) : Math.min(74, 84 - span);
+      const cands = recognizeLoCandidates(rootPc, 60, loMax);
+      if (cands.length === 0) continue;
+      all.push({ root, quality, tones, offsets, cands });
+    }
+  }
+  return sampleItems(count, all, rng, ({ root, quality, tones, offsets, cands }, id) => {
+    const lo = cands[Math.floor(rng() * cands.length)];
+    const midis = offsets.map((o) => lo + o);
+    const notes = tones
+      .map((t, i) => pitchAtMidi(t.step, t.alter, midis[i]))
+      .sort((a, b) => pitchToMidi(a) - pitchToMidi(b));
+    return {
+      id,
+      prompt: { type: 'recognize', sub, notes },
+      answer: { kind: 'chord', symbol: chordSymbolFor(root, quality), nameZh: quality.nameZh },
+    };
+  });
+}
+
+export function judgeRecognize(question, answer) {
+  const sub = question?.prompt?.sub;
+  if (sub === 'interval') {
+    return !!answer && typeof answer.intervalName === 'string'
+      && answer.intervalName === question?.answer?.intervalName;
+  }
+  if (sub === 'triad' || sub === 'seventh') {
+    return !!answer && typeof answer.symbol === 'string'
+      && normalizeChordSymbol(answer.symbol) === normalizeChordSymbol(question?.answer?.symbol);
+  }
+  return false;
+}
+
 function bankError(message) {
   const e = new Error(message);
   e.isBankError = true;
@@ -650,6 +793,39 @@ export function buildBankQuestion(mode, input) {
       answer: {
         pitchClasses: input.direction === 'up' ? [rootNote, targetNote] : [targetNote, rootNote],
       },
+    };
+  }
+  if (mode === 'recognize') {
+    if (input.type !== 'interval' && input.type !== 'triad' && input.type !== 'seventh') {
+      throw bankError('recognize.input.type 必须为 interval、triad 或 seventh');
+    }
+    if (!Array.isArray(input.notes)) throw bankError('recognize.input.notes 需为数组');
+    if (input.type === 'interval' && input.notes.length !== 2) throw bankError('recognize 音程需恰好 2 个音');
+    if ((input.type === 'triad' && input.notes.length !== 3) || (input.type === 'seventh' && input.notes.length !== 4)) {
+      throw bankError('recognize 和弦音数不匹配');
+    }
+    const midis = [];
+    for (const n of input.notes) {
+      if (!isBankPitch(n)) throw bankError('recognize.input.notes 含非法音');
+      const m = pitchToMidi(n);
+      if (m < RANGE.minMidi || m > RANGE.maxMidi) throw bankError('recognize.input.notes 超出音域');
+      midis.push(m);
+    }
+    for (let i = 1; i < midis.length; i++) {
+      if (midis[i] <= midis[i - 1]) throw bankError('recognize.input.notes 须按音高严格升序');
+    }
+    for (let i = 0; i < input.notes.length; i++) {
+      for (let j = i + 1; j < input.notes.length; j++) {
+        if (input.notes[i].octave === input.notes[j].octave && input.notes[i].step === input.notes[j].step) {
+          throw bankError('recognize.input.notes 同八度内同字母音不能重复');
+        }
+      }
+    }
+    const derived = deriveRecognizeAnswer(input.notes);
+    if (!derived.ok) throw bankError(derived.reason === 'CLUSTER_SIZE' ? 'recognize 音符数必须为 2、3 或 4' : 'recognize 无法推导该音符组合');
+    return {
+      prompt: { type: 'recognize', sub: input.type, notes: input.notes },
+      answer: derived.answer,
     };
   }
   throw bankError('mode 无效');

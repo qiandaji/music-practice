@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS invite_codes (
 CREATE TABLE IF NOT EXISTS exercises (
   id            INTEGER PRIMARY KEY,
   user_id       INTEGER NOT NULL REFERENCES users(id),
-  mode          TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval')),
+  mode          TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval','recognize')),
   settings      TEXT NOT NULL,
   total_notes   INTEGER NOT NULL,
   correct_notes INTEGER NOT NULL,
@@ -62,7 +62,7 @@ ensureColumn('invite_codes', 'teacher_id', 'teacher_id INTEGER REFERENCES users(
 db.exec(`
 CREATE TABLE IF NOT EXISTS bank_questions (
   id         INTEGER PRIMARY KEY,
-  mode       TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval')),
+  mode       TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval','recognize')),
   prompt     TEXT NOT NULL,
   answer     TEXT NOT NULL,
   source     TEXT NOT NULL DEFAULT 'teacher',
@@ -85,7 +85,7 @@ CREATE INDEX IF NOT EXISTS idx_bank_questions_created ON bank_questions(created_
 `);
 
 const exercisesSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'exercises'").get();
-if (!exercisesSql || !String(exercisesSql.sql).includes('interval')) {
+if (!exercisesSql || !String(exercisesSql.sql).includes('recognize')) {
   db.exec('PRAGMA foreign_keys = OFF;');
   try {
     db.exec(`
@@ -93,7 +93,7 @@ if (!exercisesSql || !String(exercisesSql.sql).includes('interval')) {
       CREATE TABLE exercises_new (
         id            INTEGER PRIMARY KEY,
         user_id       INTEGER NOT NULL REFERENCES users(id),
-        mode          TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval')),
+        mode          TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval','recognize')),
         settings      TEXT NOT NULL,
         total_notes   INTEGER NOT NULL,
         correct_notes INTEGER NOT NULL,
@@ -105,6 +105,36 @@ if (!exercisesSql || !String(exercisesSql.sql).includes('interval')) {
       DROP TABLE exercises;
       ALTER TABLE exercises_new RENAME TO exercises;
       CREATE INDEX IF NOT EXISTS idx_exercises_user ON exercises(user_id, id DESC);
+      COMMIT;
+    `);
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch {}
+    db.exec('PRAGMA foreign_keys = ON;');
+    throw e;
+  }
+  db.exec('PRAGMA foreign_keys = ON;');
+}
+
+const bankSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'bank_questions'").get();
+if (!bankSql || !String(bankSql.sql).includes('recognize')) {
+  db.exec('PRAGMA foreign_keys = OFF;');
+  try {
+    db.exec(`
+      BEGIN;
+      CREATE TABLE bank_questions_new (
+        id         INTEGER PRIMARY KEY,
+        mode       TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval','recognize')),
+        prompt     TEXT NOT NULL,
+        answer     TEXT NOT NULL,
+        source     TEXT NOT NULL DEFAULT 'teacher',
+        teacher_id INTEGER,
+        created_at INTEGER NOT NULL
+      );
+      INSERT INTO bank_questions_new (id, mode, prompt, answer, source, teacher_id, created_at)
+        SELECT id, mode, prompt, answer, source, teacher_id, created_at FROM bank_questions;
+      DROP TABLE bank_questions;
+      ALTER TABLE bank_questions_new RENAME TO bank_questions;
+      CREATE INDEX IF NOT EXISTS idx_bank_questions_created ON bank_questions(created_at DESC, id DESC);
       COMMIT;
     `);
   } catch (e) {

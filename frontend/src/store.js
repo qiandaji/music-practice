@@ -12,6 +12,7 @@ export const pendingPreset = {
   chord: null,
   scale: null,
   interval: null,
+  recognize: null,
 }
 
 export function go(view, preset) {
@@ -29,4 +30,5 @@ export function resetSession() {
   pendingPreset.chord = null
   pendingPreset.scale = null
   pendingPreset.interval = null
+  pendingPreset.recognize = null
 }

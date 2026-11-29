@@ -3,12 +3,13 @@ import crypto from 'node:crypto';
 import { db, metaSet } from './db.js';
 import * as auth from './auth.js';
 import * as music from './music.js';
+import { parseMusicXml } from './musicxml.js';
 
 export const api = express.Router();
 
 const TOKEN_TTL_MS = 2 * 3600 * 1000;
 const INVITE_CHARSET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const MODES = ['staff', 'chord', 'scale', 'interval'];
+const MODES = ['staff', 'chord', 'scale', 'interval', 'recognize'];
 
 function fail(res, status, code, message) {
   return res.status(status).json({ error: { code, message } });
@@ -141,6 +142,20 @@ function validateModeSettings(mode, settings) {
     }
     return { normalized: categories ? { count, categories } : { count } };
   }
+  if (mode === 'recognize') {
+    const type = s.type ?? 'interval';
+    if (!['interval', 'triad', 'seventh'].includes(type)) {
+      return { error: { code: 'BAD_SETTINGS', message: 'recognize type 无效' } };
+    }
+    if (type === 'interval') {
+      const difficulty = s.difficulty ?? 'basic';
+      if (!['basic', 'entry', 'advanced'].includes(difficulty)) {
+        return { error: { code: 'BAD_SETTINGS', message: 'difficulty 无效' } };
+      }
+      return { normalized: { count, type, difficulty } };
+    }
+    return { normalized: { count, type } };
+  }
   const difficulty = s.difficulty ?? 'basic';
   if (!['basic', 'entry', 'advanced'].includes(difficulty)) {
     return { error: { code: 'BAD_SETTINGS', message: 'difficulty 无效' } };
@@ -152,6 +167,7 @@ function generateQuestions(mode, normalized) {
   if (mode === 'staff') return music.generateStaffQuestions(normalized.count, normalized.difficulty);
   if (mode === 'chord') return music.generateChordQuestions(normalized.count, normalized.qualities ?? null);
   if (mode === 'scale') return music.generateScaleQuestions(normalized.count, normalized.categories ?? null);
+  if (mode === 'recognize') return music.generateRecognizeQuestions(normalized.count, normalized.type, normalized.difficulty ?? 'basic');
   return music.generateIntervalQuestions(normalized.count, normalized.difficulty);
 }
 
@@ -699,6 +715,18 @@ api.post('/teacher/bank-questions', auth.requireTeacher, (req, res) => {
   });
 });
 
+api.post('/teacher/bank-questions/parse-xml', auth.requireTeacher, (req, res) => {
+  const xml = req.body?.xml;
+  if (typeof xml !== 'string' || !xml.trim()) {
+    return fail(res, 400, 'BAD_XML', 'XML 内容不能为空');
+  }
+  try {
+    return res.json(parseMusicXml(xml));
+  } catch (e) {
+    return fail(res, 400, 'BAD_XML', e.message || 'XML 解析失败');
+  }
+});
+
 api.delete('/teacher/bank-questions/:id', auth.requireTeacher, (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id)) return fail(res, 404, 'QUESTION_NOT_FOUND', '题目不存在');
@@ -779,9 +807,13 @@ api.post('/exercises/complete', auth.requireUser, (req, res) => {
   }
   const byId = new Map();
   for (const a of answers) {
-    if (!a || typeof a !== 'object' || !Number.isInteger(a.id) || !Array.isArray(a.notes)) {
+    if (!a || typeof a !== 'object' || !Number.isInteger(a.id)) {
       return fail(res, 400, 'BAD_ANSWER', '答案格式无效');
     }
+    const notesOk = mode === 'recognize'
+      ? (a.notes !== null && typeof a.notes === 'object' && !Array.isArray(a.notes))
+      : Array.isArray(a.notes);
+    if (!notesOk) return fail(res, 400, 'BAD_ANSWER', '答案格式无效');
     if (byId.has(a.id)) return fail(res, 400, 'BAD_ANSWER', '答案中存在重复题号');
     byId.set(a.id, a.notes);
   }
@@ -801,6 +833,9 @@ api.post('/exercises/complete', auth.requireUser, (req, res) => {
     } else if (type === 'interval') {
       totalNotes += 1;
       if (music.judgeInterval(q, notes)) correctNotes += 1;
+    } else if (type === 'recognize') {
+      totalNotes += 1;
+      if (music.judgeRecognize(q, notes)) correctNotes += 1;
     } else {
       totalNotes += 1;
       if (music.judgeStaff(q.answer?.notes?.[0], notes)) correctNotes += 1;

@@ -82,6 +82,10 @@ export const api = {
   teacherDeleteBankQuestion: (id) => request('/api/teacher/bank-questions/' + id, { method: 'DELETE' }),
 
   myGetAssignments: () => request('/api/my/assignments'),
+  parseBankQuestionsXml: (xml) =>
+    request('/api/teacher/bank-questions/parse-xml', { method: 'POST', body: { xml } }),
+  createRecognizeExercise: (settings) =>
+    request('/api/exercises', { method: 'POST', body: { mode: 'recognize', settings } }),
   createExercise: (mode, settings) =>
     request('/api/exercises', { method: 'POST', body: { mode, settings } }),
   completeExercise: (token, answers, durationMs) =>

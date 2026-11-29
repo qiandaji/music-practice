@@ -131,7 +131,7 @@ test('教师模式：配额、到期、题库、布置与 bankIds 出题', async
   assert.equal(students.body.students[0].username, 'stu1');
   assert.equal(students.body.students[0].totalNotes, 0);
   assert.equal(students.body.students[0].accuracy, null);
-  assert.deepEqual(Object.keys(students.body.students[0].byMode), ['staff', 'chord', 'scale', 'interval']);
+  assert.deepEqual(Object.keys(students.body.students[0].byMode), ['staff', 'chord', 'scale', 'interval', 'recognize']);
 
   const stats = await req('GET', '/api/admin/stats', { jar: admin });
   assert.equal(stats.status, 200);

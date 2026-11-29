@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   CHORD_ROOTS, CHORD_QUALITIES, SCALE_CATEGORIES, INTERVAL_TABLE, chordTones, chordSymbolFor, chordNameZh,
   generateStaffQuestions, generateChordQuestions, generateScaleQuestions, generateIntervalQuestions,
+  generateRecognizeQuestions, deriveRecognizeAnswer, judgeRecognize, normalizeChordSymbol,
   pitchToMidi, pitchToPc, mod12, judgeStaff, judgeChord, judgeScale, judgeInterval,
   RANGE,
 } from '../src/music.js';
@@ -454,3 +455,89 @@ test('scale 拼写：按调号拼写升降号（bA 大调无 # 号，A 大调用
     'E', 'F#', 'G#', 'A', 'B', 'C#', 'D#',
   ]);
 });
+
+test('recognize 生成：音程/三和弦/四和弦形状与音域', () => {
+  const intervalQs = generateRecognizeQuestions(20, 'interval', 'advanced', lcg(101));
+  assert.equal(intervalQs.length, 20);
+  const seen = new Set();
+  for (const q of intervalQs) {
+    assert.equal(q.prompt.type, 'recognize');
+    assert.equal(q.prompt.sub, 'interval');
+    assert.equal(q.prompt.notes.length, 2);
+    assert.equal(q.answer.kind, 'interval');
+    const [lo, hi] = q.prompt.notes;
+    assert.ok(pitchToMidi(lo) >= 60 && pitchToMidi(lo) <= 84);
+    assert.ok(pitchToMidi(hi) >= 60 && pitchToMidi(hi) <= 84);
+    assert.ok(pitchToMidi(hi) > pitchToMidi(lo));
+    const item = INTERVAL_TABLE.find((i) => i.name === q.answer.intervalName);
+    assert.ok(item);
+    assert.equal(pitchToMidi(hi) - pitchToMidi(lo), item.semitones);
+    assert.equal(judgeRecognize(q, q.answer), true);
+    seen.add(q.answer.intervalName);
+  }
+  assert.ok(seen.size > 1);
+
+  const triadQs = generateRecognizeQuestions(48, 'triad', 'basic', lcg(102));
+  assert.equal(triadQs.length, 48);
+  const triadSymbols = new Set();
+  for (const q of triadQs) {
+    assert.equal(q.prompt.type, 'recognize');
+    assert.equal(q.prompt.sub, 'triad');
+    assert.equal(q.prompt.notes.length, 3);
+    assert.equal(q.answer.kind, 'chord');
+    for (const n of q.prompt.notes) {
+      assert.ok(pitchToMidi(n) >= 60 && pitchToMidi(n) <= 84);
+    }
+    for (let i = 1; i < q.prompt.notes.length; i++) {
+      assert.ok(pitchToMidi(q.prompt.notes[i]) > pitchToMidi(q.prompt.notes[i - 1]));
+    }
+    triadSymbols.add(q.answer.symbol);
+  }
+  assert.equal(triadSymbols.size, 48);
+
+  const seventhQs = generateRecognizeQuestions(60, 'seventh', 'basic', lcg(103));
+  assert.equal(seventhQs.length, 60);
+  const seventhSymbols = new Set();
+  for (const q of seventhQs) {
+    assert.equal(q.prompt.sub, 'seventh');
+    assert.equal(q.prompt.notes.length, 4);
+    for (const n of q.prompt.notes) {
+      assert.ok(pitchToMidi(n) >= 60 && pitchToMidi(n) <= 84);
+    }
+    seventhSymbols.add(q.answer.symbol);
+  }
+  assert.equal(seventhSymbols.size, 60);
+});
+
+test('deriveRecognizeAnswer 推导与别名规范化', () => {
+  const n = (step, alter, octave) => ({ step, alter, octave });
+  assert.deepEqual(deriveRecognizeAnswer([n('C', 0, 4), n('E', 0, 4)]).answer, { kind: 'interval', intervalName: '大三度' });
+  assert.deepEqual(deriveRecognizeAnswer([n('C', 0, 4), n('E', -1, 4)]).answer, { kind: 'interval', intervalName: '小三度' });
+  assert.deepEqual(deriveRecognizeAnswer([n('C', 0, 4), n('E', 0, 4), n('G', 0, 4)]).answer, { kind: 'chord', symbol: 'C', nameZh: '大三' });
+  assert.deepEqual(deriveRecognizeAnswer([n('C', 0, 4), n('E', -1, 4), n('G', -1, 4), n('B', -1, 4)]).answer, { kind: 'chord', symbol: 'Cø7', nameZh: '半减七' });
+  assert.deepEqual(deriveRecognizeAnswer([n('C', 0, 4), n('E', 0, 4), n('G', 0, 4), n('B', -1, 4)]).answer, { kind: 'chord', symbol: 'C7', nameZh: '属七' });
+  assert.equal(deriveRecognizeAnswer([n('C', 0, 4), n('C', 1, 4), n('D', 0, 4)]).ok, false);
+  assert.equal(deriveRecognizeAnswer([n('C', 0, 4)]).reason, 'CLUSTER_SIZE');
+  assert.equal(deriveRecognizeAnswer([n('C', 0, 4), n('E', 0, 4), n('G', 0, 4), n('B', 0, 4), n('D', 0, 5)]).reason, 'CLUSTER_SIZE');
+  assert.equal(normalizeChordSymbol('Cmaj7'), 'C△7');
+  assert.equal(normalizeChordSymbol('Cm7b5'), 'Cø7');
+  assert.equal(normalizeChordSymbol('Cdim7'), 'C°7');
+  assert.equal(normalizeChordSymbol('Cdim'), 'C°');
+  assert.equal(normalizeChordSymbol('Caug'), 'C+');
+  assert.equal(normalizeChordSymbol('C7'), 'C7');
+});
+
+test('judgeRecognize 判定：interval 精确相等、chord 接受别名', () => {
+  const intervalQ = generateRecognizeQuestions(1, 'interval', 'basic', lcg(104))[0];
+  assert.equal(judgeRecognize(intervalQ, { kind: 'interval', intervalName: intervalQ.answer.intervalName }), true);
+  assert.equal(judgeRecognize(intervalQ, { kind: 'interval', intervalName: intervalQ.answer.intervalName + 'x' }), false);
+  assert.equal(judgeRecognize(intervalQ, null), false);
+  const q = { prompt: { type: 'recognize', sub: 'seventh' }, answer: { kind: 'chord', symbol: 'C△7' } };
+  assert.equal(judgeRecognize(q, { kind: 'chord', symbol: 'Cmaj7' }), true);
+  assert.equal(judgeRecognize(q, { kind: 'chord', symbol: 'C7' }), false);
+  const half = { prompt: { type: 'recognize', sub: 'seventh' }, answer: { kind: 'chord', symbol: 'Cø7' } };
+  assert.equal(judgeRecognize(half, { kind: 'chord', symbol: 'Cm7b5' }), true);
+  const dim = { prompt: { type: 'recognize', sub: 'triad' }, answer: { kind: 'chord', symbol: 'C°' } };
+  assert.equal(judgeRecognize(dim, { kind: 'chord', symbol: 'Cdim' }), true);
+});
+

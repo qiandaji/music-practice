@@ -8,7 +8,7 @@
 - Dockerfile / docker-compose.yml / README.md —— lead 负责，子代理不得编辑。
 
 ## 2. 技术约束
-- 后端：Node >=22.5，ESM，依赖仅 express@^4.21、cookie-parser@^1.4；数据库用内置 node:sqlite（DatabaseSync），禁止 better-sqlite3。
+- 后端：Node >=22.5，ESM，依赖仅 express@^4.21、cookie-parser@^1.4、fast-xml-parser（仅 MusicXML 解析用）；数据库用内置 node:sqlite（DatabaseSync），禁止 better-sqlite3。
 - 前端：Vue 3 + Vite 5 + Element Plus + vexflow（npm 最新稳定 4.x/5.x，安装前用 npm view 确认）；运行时零外部网络依赖（无 CDN、无外部字体/音频文件）。
 - 全部界面与错误提示为中文；代码标识符英文，注释尽量少。
 - 本地构建/测试一律用 Node 24：/Users/qianhongji/Documents/deepseek-harness/default-workspace/.tools/node-v24.22.3-darwin-arm64/bin/（其 bin 内含 node、npm、npx）。
@@ -21,8 +21,8 @@ pitch = { step: 'C'|'D'|'E'|'F'|'G'|'A'|'B', alter: 整数(-2..2)，octave: 整�
 ## 4. 数据模型（SQLite，WAL）
 users(id INTEGER PK, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'student' CHECK(role IN ('student','teacher')), teacher_id INTEGER NULL REFERENCES users(id), expires_at INTEGER NULL, invite_quota INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)
 invite_codes(id INTEGER PK, code TEXT UNIQUE NOT NULL, kind TEXT NOT NULL DEFAULT 'student' CHECK(kind IN ('student','teacher')), teacher_id INTEGER NULL REFERENCES users(id), max_uses INTEGER NOT NULL, used_count INTEGER NOT NULL DEFAULT 0, expires_at INTEGER, created_at INTEGER NOT NULL)
-exercises(id INTEGER PK, user_id INTEGER NOT NULL REFERENCES users(id), mode TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval')), settings TEXT NOT NULL, total_notes INTEGER NOT NULL, correct_notes INTEGER NOT NULL, duration_ms INTEGER NOT NULL, created_at INTEGER NOT NULL)
-bank_questions(id INTEGER PK, mode TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval')), prompt TEXT NOT NULL, answer TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'teacher', teacher_id INTEGER NULL REFERENCES users(id), created_at INTEGER NOT NULL)
+exercises(id INTEGER PK, user_id INTEGER NOT NULL REFERENCES users(id), mode TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval','recognize')), settings TEXT NOT NULL, total_notes INTEGER NOT NULL, correct_notes INTEGER NOT NULL, duration_ms INTEGER NOT NULL, created_at INTEGER NOT NULL)
+bank_questions(id INTEGER PK, mode TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval','recognize')), prompt TEXT NOT NULL, answer TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'teacher', teacher_id INTEGER NULL REFERENCES users(id), created_at INTEGER NOT NULL)
 assignments(id INTEGER PK, teacher_id INTEGER NOT NULL REFERENCES users(id), student_id INTEGER NULL REFERENCES users(id), kind TEXT NOT NULL CHECK(kind IN ('plan','bank')), mode TEXT NULL, settings TEXT NULL, bank_question_id INTEGER NULL REFERENCES bank_questions(id), position INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)
 （管理员不落 users 表：密码走 ADMIN_PASSWORD，见 §5。）
 - 字段语义：users.role='student'|'teacher'；users.teacher_id=学员所属教师（学员才有，教师为 NULL）；users.expires_at=教师组使用期限（毫秒时间戳，NULL=永久；到期后该教师与其全部学员禁止登录/练习）；users.invite_quota=教师剩余可生成学生邀请码总数。
@@ -71,7 +71,7 @@ DELETE /api/admin/users/:userId -> 200 {ok:true}（物理删除该用户及其�
   删除教师时：同一事务内先 UPDATE users SET teacher_id=NULL WHERE teacher_id=该教师（学员解除归属），再删除该教师的 invite_codes/assignments（bank_questions 保留，source 不变），再删 users；练习记录保留学生记录仅随学生本人删除。
 DELETE /api/admin/users/:userId/exercises -> 200 {ok:true, deleted:N}（清除该用户统计，保留账号）；404 USER_NOT_FOUND
 DELETE /api/admin/stats -> 200 {ok:true, deleted:N}（清空全部用户统计）
-GET /api/admin/stats -> 200 {users:[{id,username,role,teacherId,expiresAt,inviteQuota,createdAt,totalDurationMs,totalNotes,correctNotes,accuracy,byMode:{staff:{totalNotes,correctNotes,accuracy,durationMs}|null,chord:{...}|null,scale:{...}|null,interval:{...}|null}}]}
+GET /api/admin/stats -> 200 {users:[{id,username,role,teacherId,expiresAt,inviteQuota,createdAt,totalDurationMs,totalNotes,correctNotes,accuracy,byMode:{staff:{totalNotes,correctNotes,accuracy,durationMs}|null,chord:{...}|null,scale:{...}|null,interval:{...}|null,recognize:{...}|null}}]}
   仅统计已完成练习；accuracy = correctNotes/totalNotes（0~1，无数据为 null）；byMode 中无该模式数据为 null。expiresAt/inviteQuota 仅教师行有值（学员行 null/0）。
 GET /api/admin/stats/:userId -> 200 {user:{id,username,role,teacherId},exercises:[{id,mode,settings,totalNotes,correctNotes,durationMs,createdAt}]}（最近 200 条，倒序）
 DELETE /api/admin/bank-questions/:id -> 200 {ok:true}；404 QUESTION_NOT_FOUND
@@ -92,13 +92,15 @@ GET /api/teacher/bank-questions -> 200 {questions:[{id,mode,prompt:{...},answer:
 POST /api/teacher/bank-questions {mode, input:{...}} -> 201 {question:{id,mode,prompt:{...},answer:{...},source:'teacher',teacherId,createdAt}}
   结构化表单校验与答案计算见 §7「题库表单」。source='teacher'、teacher_id=本人；校验失败 400 BAD_QUESTION（message 说明具体字段）。
 DELETE /api/teacher/bank-questions/:id -> 200 {ok:true}（仅本人创建，source='teacher' 且 teacher_id=本人）；404 QUESTION_NOT_FOUND
+POST /api/teacher/bank-questions/parse-xml {xml} -> 200 {candidates:[{type,notes,answer,prompt,ok}]}
+  解析 MusicXML 文本（body 为 {xml: 字符串}，express.json 1mb 限制内）；把同一 onset（含 <chord/> 后续音）的 2/3/4 个音聚簇为候选题目：2 音→type='interval'、3 音→'triad'、4 音→'seventh'；自动推导答案（复用 deriveRecognizeAnswer），ok=true 表示推导成功；ok=false 的候选含 reason（如 UNKNOWN_INTERVAL/UNKNOWN_CHORD/CLUSTER_SIZE），前端列表展示、教师勾选确认后逐条 POST 入库。其余规模音簇跳过并计入 skipped。解析失败 400 BAD_XML。
 
 ### 学生布置（requireUser）
 GET /api/my/assignments -> 200 {items:[...]}
   生效项=本人个人项（student_id=本人）非空时用个人项，否则用本人教师（teacher_id）的组默认项；无教师时 []。items 形状同上（plan/bank）。
 
 ### 练习（requireUser）
-POST /api/exercises {mode:'staff'|'chord'|'scale'|'interval', settings}
+POST /api/exercises {mode:'staff'|'chord'|'scale'|'interval'|'recognize', settings}
   201 {token, questions:[{id:0..n, prompt:{...}, answer:{...}}]}
   token = base64url(JSON{questions, exp:now+2h}).HMAC-SHA256(secret,payload)，服务端无状态校验，不落 pending 行。
   settings：
@@ -107,6 +109,7 @@ POST /api/exercises {mode:'staff'|'chord'|'scale'|'interval', settings}
       suffix 集合：''(大三) 'm'(小三) '°'(减三) '+'(增三) '7'(属七) '△7'(大七) 'm7'(小七) 'ø7'(半减七) '°7'(减七)
     scale: {count: 5..20 默认10, categories: [子集] 默认全部 7 类}
     interval: {count: 5..20 默认10, difficulty: 'basic'|'entry'|'advanced' 默认 'basic'}
+    recognize: {count: 5..20 默认10, type: 'interval'|'triad'|'seventh' 默认 'interval', difficulty: 'basic'|'entry'|'advanced' 默认 'basic'（仅 type='interval' 生效，和弦题忽略）}
       categories: 'major' 自然大调 | 'naturalMinor' 自然小调 | 'harmonicMinor' 和声小调 | 'melodicMinor' 旋律小调 | 'modes' 中古调式 | 'wusheng' 五声调式 | 'qisheng' 七声调式
     非法/空数组 -> 400 BAD_SETTINGS。
   任一模式均可传 settings.bankIds: [bank_question id 数组，1..20 个不重复整数]：
@@ -203,7 +206,18 @@ GET /api/health -> 200 {ok:true}（无需登录）
 - 拼写：目标音按度数推导字母 letter = rootLetter ± (degree-1)（mod 7），alter = 目标音级号 − LETTER_PC[letter]（可为 ±2，重升/重降如实保留，不折叠成等音自然名）。例：C 上方小二度=Db；E 下方大三度=C；C 上方三全音=F#；Ab 上方纯五度=Eb。
 - 判定 judgeInterval：提交 notes 恰好 2 个；两音映射为音级号（0–11，等音合并 Db==C#）后，多重集与 answer 多重集完全相等（顺序无关、八度无关；纯八度/纯十五度要求两个同音级）。前端本地判定一致。
 
-### 题库表单（POST /api/teacher/bank-questions 输入与校验，mode 分四类）
+### recognize（音程与和弦识别，看谱选性质/标记）
+- 题型 type：'interval'（音程，2 音）、'triad'（三和弦，3 音）、'seventh'（四和弦=七和弦，4 音）；settings.type 单选其一。
+- 谱面：单谱表高音谱号渲染堆叠音符；音域 C4–C6（所有音符 midi∈[60,84]）；音符始终按音高升序（下方音在前）。
+- 生成（generateRecognizeQuestions）：
+  · interval：难度 basic=7 个单音程（小二/大二/小三/大三/纯四/纯五/纯八度）、entry=12 个单音程（basic+三全音/小六/大六/小七/大七）、advanced=24 个（单+复音程九度～十五度）；低音=随机根音（CHORD_ROOTS 拼写），低音 midi lo 从 [60, 84-semitones] 等概率取（保证两音都在 C4–C6），高音 midi=lo+semitones；方向恒为上行（下方根音+上方音）。
+  · triad：4 品质（大三/小三/减三/增三）×12 根音等概率；根音 midi lo∈[60,77]（最高音 lo+7≤84），音符=chordTones(root,quality) 按 lo 定八度。
+  · seventh：5 品质（属七/大七/小七/半减七/减七）×12 根音等概率；根音 midi lo∈[60,74]（最高音 lo+10≤84），音符=chordTones(root,quality)。
+- prompt {type:'recognize', sub:'interval'|'triad'|'seventh', notes:[pitch...]}；answer：interval→{kind:'interval', intervalName:'大三度'}；triad/seventh→{kind:'chord', symbol:'C7', nameZh:'属七'}。
+- 判定 judgeRecognize：interval=answer.intervalName 与题面推导名精确相等；chord=answer.symbol 与题面 symbol 精确相等（前端结构化输入产生的答案；后端仍做符号规范化，接受别名：△7≡maj7、ø7≡m7b5、°7≡dim7、°≡dim、+≡aug）。前端本地判定与后端一致。
+- 题库输入：{mode:'recognize', input:{type, notes:[pitch...]}}——音符数须与 type 匹配（2/3/4）、每音 midi∈[40,84]、严格升序无重复；后端 deriveRecognizeAnswer(notes) 自动推导：interval 按度数（字母距离 mod7+1）与半音数查 24 音程表；triad/seventh 按音级集合匹配 CHORD_QUALITIES（3 音匹配 4 个三和弦品质、4 音匹配 5 个七和弦品质），根音=最低音拼写；推导失败 400 BAD_QUESTION。教师不可覆盖答案（如需改答案请改音符）。
+
+### 题库表单（POST /api/teacher/bank-questions 输入与校验，mode 分五类）
 - 通用：input 为结构化对象，系统逐字段校验；校验通过后由后端按题目规则计算 prompt/answer 入库；任一字段非法 -> 400 BAD_QUESTION（message 指明字段）。校验须与自由练习的题目生成器共用同一套音级/音程逻辑，保证判定一致。
 - staff 单音：{mode:'staff', input:{type:'note', pitch:{step,alter,octave}}}——step∈A–G、alter∈[-2,2]、pitchToMidi∈[40,84]；prompt {type:'note', clef: midi>=60?'treble':'bass', pitch}；answer {notes:[pitch]}。
 - staff 和弦：{mode:'staff', input:{type:'chord', notes:[{step,alter,octave}...]}}——2..10 音；每音 pitchToMidi∈[40,84]、严格升序、无重复；同八度同字母不重复；prompt {type:'chord', notes}；answer {notes}。
@@ -211,9 +225,10 @@ GET /api/health -> 200 {ok:true}（无需登录）
 - chord 自定义：{mode:'chord', input:{type:'custom', symbol, nameZh, pitchClasses:[{step,alter}...]}}——symbol 非空且≤16 字符、nameZh 非空且≤16 字符；pitchClasses 3..7 项，每项 step∈A–G、alter∈[-2,2]，音级号 0–11 去重后数量=项数（不允许重复音级）；prompt {type:'chord', symbol, nameZh}；answer {pitchClasses}。
 - scale：{mode:'scale', input:{rootName, category}}——rootName∈CHORD_ROOTS 名、category∈SCALE_CATEGORIES；按该根音+类别生成完整音阶题（与自由练习同逻辑）；prompt {type:'scale', name}；answer {notes}。
 - interval：{mode:'interval', input:{rootName, intervalName, direction}}——rootName∈CHORD_ROOTS 名、intervalName∈24 音程名、direction∈'up'|'down'；prompt {type:'interval', rootName, rootPc, intervalName, semitones, degree, direction}；answer {pitchClasses}（同 §7 interval）。
+- recognize：{mode:'recognize', input:{type:'interval'|'triad'|'seventh', notes:[pitch...]}}——校验与推导见 §7 recognize；prompt {type:'recognize', sub, notes}；answer {kind:'interval', intervalName} 或 {kind:'chord', symbol, nameZh}。
 
 ## 8. 前端要求（frontend 子代理范围）
-- 视图：注册（用户名+密码+邀请码）、登录、首页（4 张自由练习模式卡：五线谱/功能谱/音阶/音程 + 教师布置区，见下）、五线谱练习、功能谱练习、音阶练习、音程练习、教师（见下）、管理员（密码登录；邀请码管理：列表/生成/删除，生成时可选 kind 学生/教师；教师管理 tab：教师列表/生成教师邀请码/设置使用期限与邀请码配额/删除教师；用户统计：总表+单用户明细+行内「清除统计」「删除用户」+表头「清空全部统计」，全部带确认弹窗）。
+- 视图：注册（用户名+密码+邀请码）、登录、首页（5 张自由练习模式卡：五线谱/功能谱/音阶/音程/音程与和弦 + 教师布置区，见下）、五线谱练习、功能谱练习、音阶练习、音程练习、教师（见下）、管理员（密码登录；邀请码管理：列表/生成/删除，生成时可选 kind 学生/教师；教师管理 tab：教师列表/生成教师邀请码/设置使用期限与邀请码配额/删除教师；用户统计：总表+单用户明细+行内「清除统计」「删除用户」+表头「清空全部统计」，全部带确认弹窗）。
 - PianoKeyboard.vue：屏幕钢琴键固定 C4–C6 两个八度（白键+黑键，宽度自适应容器，移动端无需横向滚动）；按键有 Web Audio 合成音（短包络振荡器，无外部音频资源）；选中/正确/错误视觉状态；白键不显示音名文字（黑键本无文字），保留 title 悬停提示。
 - StaffDisplay.vue：用 vexflow 渲染；单音题显示对应单谱表（treble/bass），当前待弹音高亮；多音和弦题若音跨两侧（既有 midi>=60 又有 midi<60）渲染大谱表（treble+bass 两行 Stave，Brace 连接，midi>=60 进 treble、<60 进 bass，各音含临时升降记号），全部同侧则单谱表。
 - 练习流程：设置→开始→逐题作答（即时反馈，错题显示正确答案）→提交 complete→显示本次汇总（正确数/总数/准确率/用时）。提交答案后立即播放该题音频（Web Audio 合成音）。自动切题规则：五线谱提交正确→播放后约 1.2s 自动切下一题（最后一题自动完成）；音阶全对→音阶播放完成后自动切下一题；任何模式答错一律不自动切题，保留「下一题」手动按钮；功能谱始终手动「下一题」（不自动切题）。
@@ -225,16 +240,19 @@ GET /api/health -> 200 {ok:true}（无需登录）
 - 功能谱练习 setup：题目数量 + 和弦品质复选（9 种中文名 checkbox，默认全选、至少选 1，开始练习时把所选 suffix 传入 settings.qualities）。
 - 音阶练习（新增 ScalePracticeView）：setup=题目数量 + 类别复选（自然大调/自然小调/和声小调/旋律小调/中古调式/五声调式/七声调式，默认全选、至少选 1）→开始；practicing=显示题名 + 提示「按顺序弹上行再下行，弹够音数自动判定」+ 已弹音名序列 chips（含撤销上一音/清空按钮）+ PianoKeyboard（发声、顺序追加，不取消已选）；弹到与答案等长自动提交判定；判定后 chips 逐位绿/红 + 反馈「正确！」或「错误，正确答案是 …」；全对时 playNote 播放该音阶（自根音起依次 0.18s 间隔），播放完成后自动切下一题；有错时不自动切题（保留「下一题」手动按钮）。本地判定与后端 judgeScale 一致（逐位按音级号 0–11 比对，等音等价）。
 - 音程练习（新增 IntervalPracticeView）：setup=题目数量 + 难度单选（基础/入门/进阶，只显示三个名称）→开始；practicing=显示题名「C 上方大三度」（direction='up' 显示「上方」、'down' 显示「下方」）+ PianoKeyboard（发声、多选切换/取消，交互同功能谱）+ 提交按钮；提交后逐键标正确/错误 + 反馈「正确！」或「错误，正确答案是 Db · F」；提交后 playChord 播放两音（dur 0.9，钢琴音色）；与功能谱一致：始终手动「下一题」，不自动切题。本地判定=两音音级号多重集与 answer.pitchClasses 完全相等（等音合并）。
+- 音程与和弦识别（新增 RecognizePracticeView）：setup=题型单选（音程/三和弦/四和弦，只显示三个名称）+ 题目数量 5–20 + 难度单选（基础/入门/进阶，仅音程题显示，和弦题隐藏）→开始；practicing=单谱表高音谱号渲染堆叠音符（复用 VexFlow，音符含临时升降记号）+ 结构化作答：音程题=允许音程性质按钮组（按当前难度过滤 7/12/24 个，网格排列），和弦题=根音下拉（12 个）+ 性质下拉（三和弦 4 项：大三/小三/减三/增三；四和弦 5 项：属七/大七/小七/半减七/减七）+ 提交按钮；提交后显示「正确！」或「错误，正确答案是 …」；提交后 playChord 播放题面音符（dur 0.9，钢琴音色）；始终手动「下一题」，不自动切题；本地判定与后端 judgeRecognize 一致（intervalName 或 symbol 精确相等）。
 - 和弦题键盘为多选（点击切换选中/取消，选中态可见），提交后逐键标正确/错误并在反馈中列出正确答案音名；单音题保持单选。提交后播放：单音 playNote(题面实际音高)，和弦 playChord(题面和弦各音实际音高)；全对时约 1.2s 自动切下一题，答错不自动切题（保留「下一题」按钮）。
-- AdminView 用户统计表增加「音阶」列（byMode.scale，模式名映射 scale→'音阶'）与「音程」列（byMode.interval，模式名映射 interval→'音程'）；增加「角色」列（role student→学员 / teacher→教师，学员另显示 teacherId 归属；教师显示到期时间 expiresAt 与剩余邀请码配额 inviteQuota）。
+- AdminView 用户统计表增加「音阶」列（byMode.scale，模式名映射 scale→'音阶'）、「音程」列（byMode.interval，模式名映射 interval→'音程'）与「音程与和弦」列（byMode.recognize，模式名映射 recognize→'音程与和弦'）；增加「角色」列（role student→学员 / teacher→教师，学员另显示 teacherId 归属；教师显示到期时间 expiresAt 与剩余邀请码配额 inviteQuota）。
 - 教师视图（新增 TeacherView，role='teacher' 登录后页头显示「教师管理」入口，未登录/学员不显示）含 4 个 tab：
   ① 学生统计：本人学员列表（用户名/创建时间/练习时长/音符总数/正确音符/准确率/分模式列，同管理员统计形状）+ 点击行看该学员练习明细（GET /api/teacher/students/:id）。
   ② 练习布置：一个 scope 切换（全组默认 / 选择某学员个人）+ 当前 scope 布置项列表 + 添加项：可从题库勾选（kind='bank'，按模式过滤搜索）或新建方案项（kind='plan'，选择模式并填写对应 settings，校验同自由练习）；保存=PUT /api/teacher/assignments 整体替换该 scope。
-  ③ 题库管理：全校共享题库列表（按模式筛选、显示题目标题/提示）+「添加题目」结构化表单（按模式切换表单字段，对应 §7 题库表单；staff 和弦需音符列表编辑器、chord 自定义需音级列表编辑器）+ 删除本人题目；POST 校验失败时展示后端返回的 message。
+  ③ 题库管理：全校共享题库列表（按模式筛选、显示题目标题/提示）+「添加题目」结构化表单（按模式切换表单字段，对应 §7 题库表单；staff 和弦需音符列表编辑器、chord 自定义需音级列表编辑器、recognize 用在线五线谱编辑器+MusicXML 上传，见下）+ 删除本人题目；POST 校验失败时展示后端返回的 message。
+  在线五线谱编辑器（recognize 出题用）：单谱表高音谱号、音域 C4–C6；点击谱面添加音符（纵向吸附到最近半音、横向可错开堆叠），点击已添加音符删除它，每个音符可切换升/降/还原记号（拼写影响推导结果）；仅允许 2–4 个音；编辑器实时用本地推导显示「音程：大三度」或「和弦：C7」预览；确认后以 {mode:'recognize', input:{type, notes}} 调 POST。
+  MusicXML 上传：题库管理内「上传乐谱 XML」按钮→选择 .xml/.musicxml 文件→读取文本→POST /api/teacher/bank-questions/parse-xml→展示候选列表（音符、推导出的性质/标记、ok 状态）；教师勾选 ok=true 的候选项逐条 POST 入库；显示 skipped 数与 ok=false 的 reason。
   ④ 邀请码：本人生成学生码（maxUses/expiresAt 表单）、列表、删除；顶部显示剩余配额（inviteQuota）。
 - 首页教师布置区：学员（role='student'）且 GET /api/my/assignments 非空时，在 4 张自由练习卡上方显示「教师布置」区——plan 项渲染为按钮（模式名+关键设置摘要），点击进入对应练习视图并按 settings 直接出题；bank 项按模式分组渲染为按钮（显示题目标题），点击进入对应练习视图并携带 bankIds。教师本人也显示自己的组默认布置区（预览，可进练习）。
 - 练习视图支持预设入口：路由 query 可携带 preset（如 ?preset=1 表示用教师布置项，或直接传 settings/bankIds）；有预设时跳过 setup 直接调 /api/exercises 出题；无预设保持原 setup 流程。
-- api.js 增封装：adminCreateTeacherCode(可选 kind)、adminGetTeachers/adminUpdateTeacher/adminDeleteBankQuestion、teacherGetCodes/teacherCreateCode/teacherDeleteCode、teacherGetStudents/teacherGetStudent、teacherGetAssignments/teacherPutAssignments、teacherGetBankQuestions/teacherCreateBankQuestion/teacherDeleteBankQuestion、myGetAssignments；现有封装适配 login/me 返回 role 与 register 返回 role。
+- api.js 增封装：adminCreateTeacherCode(可选 kind)、adminGetTeachers/adminUpdateTeacher/adminDeleteBankQuestion、teacherGetCodes/teacherCreateCode/teacherDeleteCode、teacherGetStudents/teacherGetStudent、teacherGetAssignments/teacherPutAssignments、teacherGetBankQuestions/teacherCreateBankQuestion/teacherDeleteBankQuestion、myGetAssignments；新增 recognize 相关：parseBankQuestionsXml(xml)、createRecognizeExercise 复用 createExercise；现有封装适配 login/me 返回 role 与 register 返回 role。
 - 构建产物 frontend/dist；npm run build 必须零错误。
 
 ## 9. 本地验证命令（无 Docker 环境，用 Node 24）

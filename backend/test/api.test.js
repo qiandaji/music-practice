@@ -114,10 +114,28 @@ test('API 全链路冒烟', async (t) => {
   }
   modes.push(interval.body);
 
-  const totals = [5, 6, 75, 5];
+  const recognizeBad = await post('recognize', { count: 5, type: 'xxx' });
+  assert.equal(recognizeBad.status, 400);
+  assert.equal(recognizeBad.body.error.code, 'BAD_SETTINGS');
+
+  const recognize = await post('recognize', { count: 5, type: 'triad' });
+  assert.equal(recognize.status, 201);
+  assert.equal(recognize.body.questions.length, 5);
+  for (const q of recognize.body.questions) {
+    assert.equal(q.prompt.type, 'recognize');
+    assert.equal(q.prompt.sub, 'triad');
+    assert.equal(q.prompt.notes.length, 3);
+    assert.equal(q.answer.kind, 'chord');
+    assert.ok(typeof q.answer.symbol === 'string');
+    assert.ok(typeof q.answer.nameZh === 'string');
+  }
+  modes.push(recognize.body);
+
+  const totals = [5, 6, 75, 5, 5];
   for (let i = 0; i < modes.length; i++) {
     const qs = modes[i].questions;
     const answers = qs.map(q => {
+      if (q.prompt.type === 'recognize') return { id: q.id, notes: q.answer };
       const notes = q.answer.notes ?? q.answer.pitchClasses.map(pc => ({ ...pc, octave: 4 }));
       return { id: q.id, notes };
     });
@@ -139,23 +157,26 @@ test('API 全链路冒烟', async (t) => {
   assert.equal(statsBody.users.length, 1);
   const u = statsBody.users[0];
   assert.equal(u.username, 'alice');
-  assert.equal(u.totalNotes, 5 + 6 + 75 + 5);
+  assert.equal(u.totalNotes, 5 + 6 + 75 + 5 + 5);
   assert.equal(u.correctNotes, u.totalNotes);
   assert.equal(u.accuracy, 1);
-  assert.ok(u.byMode.staff && u.byMode.chord && u.byMode.scale && u.byMode.interval);
-  assert.deepEqual(Object.keys(u.byMode), ['staff', 'chord', 'scale', 'interval']);
+  assert.ok(u.byMode.staff && u.byMode.chord && u.byMode.scale && u.byMode.interval && u.byMode.recognize);
+  assert.deepEqual(Object.keys(u.byMode), ['staff', 'chord', 'scale', 'interval', 'recognize']);
   assert.equal(u.byMode.scale.totalNotes, 75);
   assert.equal(u.byMode.scale.correctNotes, 75);
   assert.equal(u.byMode.scale.accuracy, 1);
   assert.equal(u.byMode.interval.totalNotes, 5);
   assert.equal(u.byMode.interval.correctNotes, 5);
+  assert.equal(u.byMode.recognize.totalNotes, 5);
+  assert.equal(u.byMode.recognize.correctNotes, 5);
+  assert.equal(u.byMode.recognize.accuracy, 1);
 
   const detail = await fetch(base + '/api/admin/stats/' + u.id, { headers: { cookie: admin.header() } });
   const detailBody = await detail.json();
   assert.equal(detail.status, 200);
   assert.equal(detailBody.user.id, u.id);
-  assert.equal(detailBody.exercises.length, 4);
-  assert.deepEqual(detailBody.exercises.map(e => e.mode).sort(), ['chord', 'interval', 'scale', 'staff']);
+  assert.equal(detailBody.exercises.length, 5);
+  assert.deepEqual(detailBody.exercises.map(e => e.mode).sort(), ['chord', 'interval', 'recognize', 'scale', 'staff']);
 
   const logout = await fetch(base + '/api/auth/logout', { method: 'POST', headers: { cookie: user.header() } });
   user.set(logout);
@@ -582,5 +603,146 @@ test('v1.7.0：chord qualities、scale 判分与统计聚合', async (t) => {
   assert.ok(grace.byMode.chord);
   assert.equal(grace.byMode.chord.totalNotes, 8);
 });
+
+test('recognize：题库推导、MusicXML 解析与练习统计', async (t) => {
+  const server = app.listen(0);
+  await new Promise(r => server.once('listening', r));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const admin = jar();
+  const teacher = jar();
+  const student = jar();
+  t.after(() => server.close());
+
+  const jpost = (url, cookie, body) => fetch(base + url, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
+    body: JSON.stringify(body),
+  }).then(r => r.json().then(b => ({ status: r.status, body: b })));
+
+  const adminLogin = await fetch(base + '/api/admin/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ password: 'admin456' }),
+  });
+  admin.set(adminLogin);
+  assert.equal(adminLogin.status, 200);
+
+  const tInv = await jpost('/api/admin/invite-codes', admin.header(), { maxUses: 1, kind: 'teacher' });
+  assert.equal(tInv.status, 201);
+  const tReg = await jpost('/api/auth/register', null, { username: 'rteacher', password: 'secret1', inviteCode: tInv.body.code.code });
+  assert.equal(tReg.status, 201);
+  assert.equal(tReg.body.user.role, 'teacher');
+  const tLogin = await fetch(base + '/api/auth/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'rteacher', password: 'secret1' }),
+  });
+  teacher.set(tLogin);
+  assert.equal(tLogin.status, 200);
+  const tLoginBody = await tLogin.json();
+
+  const quota = await fetch(base + '/api/admin/teachers/' + tLoginBody.user.id, {
+    method: 'PUT', headers: { 'content-type': 'application/json', cookie: admin.header() },
+    body: JSON.stringify({ expiresAt: null, inviteQuota: 5 }),
+  });
+  assert.equal(quota.status, 200);
+
+  const n = (step, alter, octave) => ({ step, alter, octave });
+  const bankCases = [
+    { type: 'interval', notes: [n('C', 0, 4), n('E', 0, 4)], want: { kind: 'interval', intervalName: '大三度' } },
+    { type: 'triad', notes: [n('C', 0, 4), n('E', 0, 4), n('G', 0, 4)], want: { kind: 'chord', symbol: 'C', nameZh: '大三' } },
+    { type: 'seventh', notes: [n('C', 0, 4), n('E', 0, 4), n('G', 0, 4), n('B', -1, 4)], want: { kind: 'chord', symbol: 'C7', nameZh: '属七' } },
+  ];
+  const bankIds = [];
+  for (const c of bankCases) {
+    const r = await jpost('/api/teacher/bank-questions', teacher.header(), { mode: 'recognize', input: c });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    assert.deepEqual(r.body.question.answer, c.want);
+    assert.equal(r.body.question.prompt.sub, c.type);
+    bankIds.push(r.body.question.id);
+  }
+  const badBank = await jpost('/api/teacher/bank-questions', teacher.header(), { mode: 'recognize', input: { type: 'triad', notes: [n('C', 0, 4), n('E', 0, 4), n('C', 0, 4)] } });
+  assert.equal(badBank.status, 400);
+  assert.equal(badBank.body.error.code, 'BAD_QUESTION');
+
+  const xml = '<?xml version="1.0"?>\n<score-partwise>\n  <part>\n    <measure>\n      <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note>\n      <note><chord/><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration></note>\n      <note><pitch><step>G</step><octave>4</octave></pitch><duration>4</duration></note>\n      <note><chord/><pitch><step>B</step><octave>4</octave></pitch><duration>4</duration></note>\n      <note><chord/><pitch><step>D</step><octave>5</octave></pitch><duration>4</duration></note>\n      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration></note>\n    </measure>\n  </part>\n</score-partwise>';
+  const parsed = await jpost('/api/teacher/bank-questions/parse-xml', teacher.header(), { xml });
+  assert.equal(parsed.status, 200, JSON.stringify(parsed.body));
+  assert.equal(parsed.body.skipped, 1);
+  assert.equal(parsed.body.candidates.length, 2);
+  assert.equal(parsed.body.candidates[0].ok, true);
+  assert.equal(parsed.body.candidates[0].type, 'interval');
+  assert.equal(parsed.body.candidates[0].answer.intervalName, '大三度');
+  assert.equal(parsed.body.candidates[1].type, 'triad');
+  assert.equal(parsed.body.candidates[1].answer.symbol, 'G');
+  const badXml = await jpost('/api/teacher/bank-questions/parse-xml', teacher.header(), { xml: '<not-music>' });
+  assert.equal(badXml.status, 400);
+  assert.equal(badXml.body.error.code, 'BAD_XML');
+
+  const sInv = await jpost('/api/teacher/invite-codes', teacher.header(), { maxUses: 1 });
+  assert.equal(sInv.status, 201);
+  const sReg = await jpost('/api/auth/register', null, { username: 'rstudent', password: 'secret1', inviteCode: sInv.body.code.code });
+  assert.equal(sReg.status, 201);
+  assert.equal(sReg.body.user.role, 'student');
+  const sLogin = await fetch(base + '/api/auth/login', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'rstudent', password: 'secret1' }),
+  });
+  student.set(sLogin);
+  assert.equal(sLogin.status, 200);
+
+  const putAssign = await fetch(base + '/api/teacher/assignments', {
+    method: 'PUT', headers: { 'content-type': 'application/json', cookie: teacher.header() },
+    body: JSON.stringify({ scope: 'group', items: [{ kind: 'bank', bankQuestionId: bankIds[1] }] }),
+  });
+  assert.equal(putAssign.status, 200);
+  const myAssign = await fetch(base + '/api/my/assignments', { headers: { cookie: student.header() } });
+  const myAssignBody = await myAssign.json();
+  assert.equal(myAssign.status, 200);
+  assert.equal(myAssignBody.items.length, 1);
+  assert.equal(myAssignBody.items[0].prompt.type, 'recognize');
+
+  const ex1 = await jpost('/api/exercises', student.header(), { mode: 'recognize', settings: { bankIds: [bankIds[1]] } });
+  assert.equal(ex1.status, 201, JSON.stringify(ex1.body));
+  assert.equal(ex1.body.questions[0].prompt.type, 'recognize');
+  const done1 = await jpost('/api/exercises/complete', student.header(), {
+    token: ex1.body.token,
+    answers: ex1.body.questions.map(q => ({ id: q.id, notes: q.answer })),
+    durationMs: 1000,
+  });
+  assert.equal(done1.status, 201);
+  assert.equal(done1.body.summary.accuracy, 1);
+
+  const ex2 = await jpost('/api/exercises', student.header(), { mode: 'recognize', settings: { count: 5, type: 'seventh' } });
+  assert.equal(ex2.status, 201, JSON.stringify(ex2.body));
+  assert.equal(ex2.body.questions.length, 5);
+  const wrongAnswers = ex2.body.questions.map((q, i) => i === 0
+    ? { id: q.id, notes: { kind: 'chord', symbol: q.answer.symbol + 'x' } }
+    : { id: q.id, notes: q.answer });
+  const done2 = await jpost('/api/exercises/complete', student.header(), {
+    token: ex2.body.token,
+    answers: wrongAnswers,
+    durationMs: 1000,
+  });
+  assert.equal(done2.status, 201);
+  assert.equal(done2.body.summary.totalNotes, 5);
+  assert.equal(done2.body.summary.correctNotes, 4);
+  assert.equal(done2.body.summary.accuracy, 0.8);
+
+  const badAnswer = await jpost('/api/exercises/complete', student.header(), {
+    token: ex2.body.token,
+    answers: [{ id: 0, notes: [] }],
+    durationMs: 1000,
+  });
+  assert.equal(badAnswer.status, 400);
+  assert.equal(badAnswer.body.error.code, 'BAD_ANSWER');
+
+  const stats = await fetch(base + '/api/admin/stats', { headers: { cookie: admin.header() } });
+  const statsBody = await stats.json();
+  const stu = statsBody.users.find(u => u.username === 'rstudent');
+  assert.ok(stu);
+  assert.ok(stu.byMode.recognize);
+  assert.equal(stu.byMode.recognize.totalNotes, 6);
+  assert.equal(stu.byMode.recognize.correctNotes, 5);
+  assert.equal(stu.byMode.recognize.accuracy, 5 / 6);
+});
+
 
 

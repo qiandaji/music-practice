@@ -47,6 +47,11 @@
         <p class="hint">看「根音 上方/下方 音程名」在键盘上选出两个音，提交后即时判定</p>
         <el-button type="primary" @click="go('interval')">开始</el-button>
       </el-card>
+      <el-card class="mode-card">
+        <h3>🎼 音程与和弦</h3>
+        <p class="hint">看谱选择音程性质或和弦标记：音程/三和弦/四和弦</p>
+        <el-button type="primary" @click="go('recognize')">开始</el-button>
+      </el-card>
     </div>
   </div>
 </template>
@@ -59,7 +64,8 @@ import { pitchClassLabel } from '../music.js'
 
 const assignments = ref([])
 
-const MODE_NAMES = { staff: '五线谱', chord: '功能谱', scale: '音阶', interval: '音程' }
+const MODE_NAMES = { staff: '五线谱', chord: '功能谱', scale: '音阶', interval: '音程', recognize: '音程与和弦' }
+const RECOGNIZE_TYPE_NAMES = { interval: '音程', triad: '三和弦', seventh: '四和弦' }
 const DIFF_NAMES = { basic: '基础', entry: '入门', advanced: '进阶' }
 const QUALITY_NAMES = { '': '大三', m: '小三', '°': '减三', '+': '增三', 7: '属七', '△7': '大七', m7: '小七', 'ø7': '半减七', '°7': '减七' }
 const CATEGORY_NAMES = {
@@ -78,6 +84,10 @@ function planSummary(mode, s) {
   if (mode === 'chord' && Array.isArray(s.qualities) && s.qualities.length) parts.push(s.qualities.map((q) => QUALITY_NAMES[q] || q).join('/'))
   if (mode === 'scale' && Array.isArray(s.categories) && s.categories.length) parts.push(s.categories.map((c) => CATEGORY_NAMES[c] || c).join('/'))
   if (mode === 'interval' && s.difficulty) parts.push(DIFF_NAMES[s.difficulty] || s.difficulty)
+  if (mode === 'recognize') {
+    if (s.type) parts.push(RECOGNIZE_TYPE_NAMES[s.type] || s.type)
+    if (s.type === 'interval' && s.difficulty) parts.push(DIFF_NAMES[s.difficulty] || s.difficulty)
+  }
   return parts.join(' · ')
 }
 function bankTitle(item) {
@@ -89,6 +99,10 @@ function bankTitle(item) {
   if (item.mode === 'chord' && p.symbol) return p.symbol + (p.nameZh ? ' ' + p.nameZh : '')
   if (item.mode === 'scale' && p.name) return p.name
   if (item.mode === 'interval' && p.rootName) return p.rootName + ' ' + (p.direction === 'up' ? '上方' : '下方') + (p.intervalName || '')
+  if (item.mode === 'recognize' && Array.isArray(p.notes)) {
+    const subName = RECOGNIZE_TYPE_NAMES[p.sub] || p.sub || ''
+    return p.notes.map(pitchClassLabel).join('·') + ' ' + subName
+  }
   return '题库题目'
 }
 function openPlan(item) {

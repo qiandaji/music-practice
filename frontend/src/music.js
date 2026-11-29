@@ -92,3 +92,119 @@ export function vexAccidental(p) {
   return null
 }
 
+
+// ---------- §7 recognize：音程与和弦识别（本地推导与前端 UI 共用） ----------
+const STEP_INDEX = { C: 0, D: 1, E: 2, F: 3, G: 4, A: 5, B: 6 }
+
+// 24 音程表（名称/度数/半音数），顺序与契约 §7 一致
+export const INTERVAL_TABLE = [
+  { name: '小二度', degree: 2, semitones: 1 },
+  { name: '大二度', degree: 2, semitones: 2 },
+  { name: '小三度', degree: 3, semitones: 3 },
+  { name: '大三度', degree: 3, semitones: 4 },
+  { name: '纯四度', degree: 4, semitones: 5 },
+  { name: '三全音', degree: 4, semitones: 6 },
+  { name: '纯五度', degree: 5, semitones: 7 },
+  { name: '小六度', degree: 6, semitones: 8 },
+  { name: '大六度', degree: 6, semitones: 9 },
+  { name: '小七度', degree: 7, semitones: 10 },
+  { name: '大七度', degree: 7, semitones: 11 },
+  { name: '纯八度', degree: 8, semitones: 12 },
+  { name: '小九度', degree: 9, semitones: 13 },
+  { name: '大九度', degree: 9, semitones: 14 },
+  { name: '小十度', degree: 10, semitones: 15 },
+  { name: '大十度', degree: 10, semitones: 16 },
+  { name: '纯十一度', degree: 11, semitones: 17 },
+  { name: '增十一度', degree: 11, semitones: 18 },
+  { name: '纯十二度', degree: 12, semitones: 19 },
+  { name: '小十三度', degree: 13, semitones: 20 },
+  { name: '大十三度', degree: 13, semitones: 21 },
+  { name: '小十四度', degree: 14, semitones: 22 },
+  { name: '大十四度', degree: 14, semitones: 23 },
+  { name: '纯十五度', degree: 15, semitones: 24 },
+]
+export const INTERVAL_NAMES = INTERVAL_TABLE.map((i) => i.name)
+const DIFFICULTY_SEMITONES = {
+  basic: [1, 2, 3, 4, 5, 7, 12],
+  entry: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+  advanced: Array.from({ length: 24 }, (_, i) => i + 1),
+}
+// 按难度过滤可作答的音程性质名（basic 7 / entry 12 / advanced 24；未知难度返回全部 24）
+export function intervalNamesForDifficulty(difficulty) {
+  const allowed = DIFFICULTY_SEMITONES[difficulty]
+  if (!allowed) return INTERVAL_NAMES.slice()
+  const set = new Set(allowed)
+  return INTERVAL_TABLE.filter((i) => set.has(i.semitones)).map((i) => i.name)
+}
+// 和弦根音固定拼写（与后端 CHORD_ROOTS 一致）
+export const CHORD_ROOTS = [
+  { name: 'C', step: 'C', alter: 0 },
+  { name: 'C#', step: 'C', alter: 1 },
+  { name: 'D', step: 'D', alter: 0 },
+  { name: 'Eb', step: 'E', alter: -1 },
+  { name: 'E', step: 'E', alter: 0 },
+  { name: 'F', step: 'F', alter: 0 },
+  { name: 'F#', step: 'F', alter: 1 },
+  { name: 'G', step: 'G', alter: 0 },
+  { name: 'Ab', step: 'A', alter: -1 },
+  { name: 'A', step: 'A', alter: 0 },
+  { name: 'Bb', step: 'B', alter: -1 },
+  { name: 'B', step: 'B', alter: 0 },
+]
+// 和弦品质：3 音 4 项、4 音 5 项（suffix/中文名/相对根音音级集合）
+export const CHORD_QUALITIES = [
+  { suffix: '', nameZh: '大三', pcs: [0, 4, 7] },
+  { suffix: 'm', nameZh: '小三', pcs: [0, 3, 7] },
+  { suffix: '°', nameZh: '减三', pcs: [0, 3, 6] },
+  { suffix: '+', nameZh: '增三', pcs: [0, 4, 8] },
+  { suffix: '7', nameZh: '属七', pcs: [0, 4, 7, 10] },
+  { suffix: '△7', nameZh: '大七', pcs: [0, 4, 7, 11] },
+  { suffix: 'm7', nameZh: '小七', pcs: [0, 3, 7, 10] },
+  { suffix: 'ø7', nameZh: '半减七', pcs: [0, 3, 6, 10] },
+  { suffix: '°7', nameZh: '减七', pcs: [0, 3, 6, 9] },
+]
+// 音程推导：半音数 + 字母距离（度数 mod 7）双条件查表，与后端 deriveRecognizeAnswer 一致
+export function deriveIntervalName(low, high) {
+  const semitones = pitchToMidi(high) - pitchToMidi(low)
+  const letterDistance = ((STEP_INDEX[high.step] - STEP_INDEX[low.step]) % 7 + 7) % 7
+  const baseDegree = letterDistance + 1
+  const item = INTERVAL_TABLE.find(
+    (i) => i.semitones === semitones && ((i.degree - 1) % 7) + 1 === baseDegree,
+  )
+  return item ? item.name : null
+}
+// 识别题推导：2 音→音程；3/4 音→按音级集合匹配品质，根音=最低音拼写；失败返回 null
+export function deriveRecognizeAnswer(notes) {
+  if (!notes || notes.length < 2) return null
+  const sorted = [...notes].sort((a, b) => pitchToMidi(a) - pitchToMidi(b))
+  if (sorted.length === 2) {
+    const name = deriveIntervalName(sorted[0], sorted[1])
+    return name ? { kind: 'interval', intervalName: name } : null
+  }
+  if (sorted.length === 3 || sorted.length === 4) {
+    const root = sorted[0]
+    const rootPc = pitchToPc(root)
+    const offsets = sorted.map((p) => ((pitchToPc(p) - rootPc) % 12 + 12) % 12).sort((a, b) => a - b)
+    const quality = CHORD_QUALITIES.find(
+      (q) => q.pcs.length === sorted.length && q.pcs.every((v, i) => v === offsets[i]),
+    )
+    if (!quality) return null
+    const rootName = CHORD_ROOTS.find((r) => ((STEP_SEMITONE[r.step] + r.alter) % 12 + 12) % 12 === rootPc)?.name
+    if (!rootName) return null
+    return { kind: 'chord', symbol: rootName + quality.suffix, nameZh: quality.nameZh }
+  }
+  return null
+}
+export function recognizeTypeFor(notes) {
+  if (!notes) return null
+  if (notes.length === 2) return 'interval'
+  if (notes.length === 3) return 'triad'
+  if (notes.length === 4) return 'seventh'
+  return null
+}
+export function recognizePreviewText(notes) {
+  if (!notes || notes.length < 2 || notes.length > 4) return '请添加 2–4 个音符'
+  const ans = deriveRecognizeAnswer(notes)
+  if (!ans) return '无法识别（请调整音高拼写或音数）'
+  return ans.kind === 'interval' ? '音程：' + ans.intervalName : '和弦：' + ans.symbol
+}
