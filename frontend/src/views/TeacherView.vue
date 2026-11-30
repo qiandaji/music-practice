@@ -201,6 +201,53 @@
             </el-table>
           </el-card>
         </el-tab-pane>
+
+        <el-tab-pane label="错题集" name="wrongbook">
+          <el-card>
+            <div class="row-between" style="margin-bottom:8px">
+              <b>学员错题</b>
+              <div class="row-between">
+                <el-select v-model="wbStudentId" clearable placeholder="全部学员" style="width:160px" @change="loadWrongAnswers">
+                  <el-option v-for="s in students" :key="s.id" :label="s.username" :value="s.id" />
+                </el-select>
+                <el-select v-model="wbMode" clearable placeholder="全部模式" style="width:150px" @change="loadWrongAnswers">
+                  <el-option label="五线谱" value="staff" />
+                  <el-option label="功能谱" value="chord" />
+                  <el-option label="音阶" value="scale" />
+                  <el-option label="音程" value="interval" />
+                  <el-option label="音程与和弦" value="recognize" />
+                </el-select>
+                <el-button size="small" @click="loadWrongAnswers">刷新</el-button>
+              </div>
+            </div>
+            <el-table :data="wrongAnswers" border>
+              <el-table-column label="学员" min-width="110">
+                <template #default="{ row }">{{ studentName(row) }}</template>
+              </el-table-column>
+              <el-table-column label="模式" width="110">
+                <template #default="{ row }"><el-tag>{{ modeName(row.mode) }}</el-tag></template>
+              </el-table-column>
+              <el-table-column label="题目内容" min-width="220">
+                <template #default="{ row }">{{ questionTitle({ mode: row.mode, prompt: row.prompt }) }}</template>
+              </el-table-column>
+              <el-table-column label="学生答案" min-width="150">
+                <template #default="{ row }">{{ wrongAnswerText(row) }}</template>
+              </el-table-column>
+              <el-table-column label="正确答案" min-width="170">
+                <template #default="{ row }">{{ rightAnswerText(row) }}</template>
+              </el-table-column>
+              <el-table-column label="记录时间" min-width="160">
+                <template #default="{ row }">{{ fmtTime(row.createdAt) }}</template>
+              </el-table-column>
+              <el-table-column label="操作" width="90">
+                <template #default="{ row }">
+                  <el-button size="small" type="danger" @click="deleteWrongAnswer(row)">删除</el-button>
+                </template>
+              </el-table-column>
+              <template #empty><el-empty description="暂无错题记录" /></template>
+            </el-table>
+          </el-card>
+        </el-tab-pane>
       </el-tabs>
 
       <el-dialog v-model="studentDialog" :title="detailUser ? detailUser.username + ' 的练习明细' : '练习明细'" width="80%">
@@ -408,7 +455,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { api } from '../api.js'
 import { state, go } from '../store.js'
-import { pitchClassLabel, recognizePreviewText, recognizeTypeFor } from '../music.js'
+import { pitchClassLabel, pitchName, chordIntervalText, recognizePreviewText, recognizeTypeFor } from '../music.js'
 import RecognizeStaffEditor from '../components/RecognizeStaffEditor.vue'
 
 const STEPS = ['C', 'D', 'E', 'F', 'G', 'A', 'B']
@@ -461,6 +508,11 @@ const CATEGORY_NAMES = {
 }
 
 const tab = ref('students')
+
+// 错题集
+const wrongAnswers = ref([])
+const wbStudentId = ref(null)
+const wbMode = ref('')
 
 // 学生统计
 const students = ref([])
@@ -858,12 +910,78 @@ async function importXmlCandidates() {
   await loadBankQuestions()
 }
 
+// 错题集
+function asObj(v) {
+  if (v && typeof v === 'string') {
+    try { return JSON.parse(v) } catch { return null }
+  }
+  return v || null
+}
+function studentName(row) {
+  if (row.username) return row.username
+  if (row.student && row.student.username) return row.student.username
+  if (row.studentUsername) return row.studentUsername
+  return '—'
+}
+function noteListText(notes, withOctave) {
+  if (!Array.isArray(notes)) return ''
+  const label = withOctave ? pitchName : pitchClassLabel
+  return notes.map((n) => (n && n.step != null ? label(n) : '')).filter(Boolean).join(' · ')
+}
+function wrongAnswerText(row) {
+  const wrong = asObj(row.wrongNotes)
+  if (!wrong) return ''
+  if (row.mode === 'recognize') {
+    if (typeof wrong === 'object') return wrong.intervalName || wrong.symbol || ''
+    return String(wrong)
+  }
+  return noteListText(wrong, row.mode === 'staff')
+}
+function rightAnswerText(row) {
+  const a = asObj(row.answer)
+  if (!a) return ''
+  if (row.mode === 'recognize') {
+    if (a.kind === 'interval') return a.intervalName || ''
+    return a.symbol ? a.symbol + (a.nameZh ? ' ' + a.nameZh : '') : (a.intervalName || '')
+  }
+  if (row.mode === 'chord') {
+    const pcs = a.pitchClasses || []
+    const base = pcs.map((p) => pitchClassLabel(p)).join(' · ')
+    const desc = chordIntervalText(pcs)
+    return base + (desc ? '（' + desc + '）' : '')
+  }
+  return noteListText(a.notes || a.pitchClasses || [], row.mode === 'staff')
+}
+async function loadWrongAnswers() {
+  try {
+    const data = await api.teacherGetWrongAnswers({ studentId: wbStudentId.value || undefined, mode: wbMode.value || undefined })
+    wrongAnswers.value = data.items || []
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+async function deleteWrongAnswer(row) {
+  try {
+    await ElMessageBox.confirm('确定删除该错题记录吗？删除后不可恢复。', '删除错题', { type: 'warning' })
+  } catch {
+    return
+  }
+  try {
+    await api.teacherDeleteWrongAnswer(row.id)
+    ElMessage.success('已删除')
+    await loadWrongAnswers()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
 onMounted(() => {
   if (state.user?.role !== 'teacher') return
   loadStudents()
   loadBankQuestions()
   loadCodes()
   loadAssignments()
+  loadWrongAnswers()
 })
 </script>
 

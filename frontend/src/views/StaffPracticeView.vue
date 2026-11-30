@@ -212,11 +212,26 @@ function again() {
   selectedMidi.value = null
   selectedMidis.value = []
 }
+function applyPreset(p) {
+  clearAdvance()
+  token.value = p.token
+  questions.value = p.questions
+  idx.value = 0
+  startTime.value = Date.now()
+  answers.value = []
+  selectedMidi.value = null
+  selectedMidis.value = []
+  keyStates.value = {}
+  feedback.value = null
+  summary.value = null
+  phase.value = 'practicing'
+}
 onMounted(() => {
   if (pendingPreset.staff) {
     const p = pendingPreset.staff
     pendingPreset.staff = null
-    start(p)
+    if (p && p.token && Array.isArray(p.questions)) applyPreset(p)
+    else start(p)
   }
 })
 </script>

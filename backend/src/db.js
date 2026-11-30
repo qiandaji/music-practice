@@ -82,6 +82,15 @@ CREATE TABLE IF NOT EXISTS assignments (
 );
 CREATE INDEX IF NOT EXISTS idx_assignments_teacher ON assignments(teacher_id, student_id, position, id);
 CREATE INDEX IF NOT EXISTS idx_bank_questions_created ON bank_questions(created_at DESC, id DESC);
+CREATE TABLE IF NOT EXISTS wrong_answers (
+  id          INTEGER PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id),
+  mode        TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval','recognize')),
+  question    TEXT NOT NULL,
+  wrong_notes TEXT NOT NULL,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_wrong_answers_user ON wrong_answers(user_id, id DESC);
 `);
 
 const exercisesSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'exercises'").get();

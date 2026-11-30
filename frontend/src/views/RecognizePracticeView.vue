@@ -210,11 +210,24 @@ function again() {
   summary.value = null
   resetSelection()
 }
+function applyPreset(p) {
+  token.value = p.token
+  questions.value = p.questions
+  idx.value = 0
+  startTime.value = Date.now()
+  answers.value = []
+  feedback.value = null
+  summary.value = null
+  activeDifficulty.value = null
+  resetSelection()
+  phase.value = 'practicing'
+}
 onMounted(() => {
   if (pendingPreset.recognize) {
     const p = pendingPreset.recognize
     pendingPreset.recognize = null
-    start(p)
+    if (p && p.token && Array.isArray(p.questions)) applyPreset(p)
+    else start(p)
   }
 })
 </script>

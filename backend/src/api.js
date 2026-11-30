@@ -197,6 +197,32 @@ function exerciseToJson(r) {
   };
 }
 
+function wrongAnswerStudentJson(r) {
+  const q = parseJsonField(r.question);
+  return {
+    id: r.id,
+    mode: r.mode,
+    prompt: q.prompt,
+    answer: q.answer,
+    wrongNotes: parseJsonField(r.wrong_notes),
+    createdAt: r.created_at,
+  };
+}
+
+function wrongAnswerTeacherJson(r) {
+  const q = parseJsonField(r.question);
+  return {
+    id: r.id,
+    userId: r.user_id,
+    username: r.username,
+    mode: r.mode,
+    prompt: q.prompt,
+    answer: q.answer,
+    wrongNotes: parseJsonField(r.wrong_notes),
+    createdAt: r.created_at,
+  };
+}
+
 api.get('/health', (req, res) => res.json({ ok: true }));
 
 api.post('/auth/register', (req, res) => {
@@ -819,6 +845,14 @@ api.post('/exercises/complete', auth.requireUser, (req, res) => {
   }
   let totalNotes = 0;
   let correctNotes = 0;
+  const wrongs = [];
+  const collectWrong = (q, notes) => {
+    wrongs.push({
+      mode,
+      question: JSON.stringify({ prompt: q.prompt, answer: q.answer }),
+      wrongNotes: JSON.stringify(notes ?? null),
+    });
+  };
   for (const q of questions) {
     const notes = byId.get(q.id);
     const type = q.prompt?.type;
@@ -826,19 +860,25 @@ api.post('/exercises/complete', auth.requireUser, (req, res) => {
       totalNotes += 1;
       const expected = q.answer?.pitchClasses ?? q.answer?.notes;
       if (music.judgeChord(expected, notes)) correctNotes += 1;
+      else collectWrong(q, notes);
     } else if (type === 'scale') {
       const expected = q.answer?.notes ?? [];
       totalNotes += expected.length;
-      correctNotes += music.judgeScale(expected, notes);
+      const got = music.judgeScale(expected, notes);
+      correctNotes += got;
+      if (got < expected.length) collectWrong(q, notes);
     } else if (type === 'interval') {
       totalNotes += 1;
       if (music.judgeInterval(q, notes)) correctNotes += 1;
+      else collectWrong(q, notes);
     } else if (type === 'recognize') {
       totalNotes += 1;
       if (music.judgeRecognize(q, notes)) correctNotes += 1;
+      else collectWrong(q, notes);
     } else {
       totalNotes += 1;
       if (music.judgeStaff(q.answer?.notes?.[0], notes)) correctNotes += 1;
+      else collectWrong(q, notes);
     }
   }
   const dur = Math.floor(durationMs);
@@ -849,7 +889,106 @@ api.post('/exercises/complete', auth.requireUser, (req, res) => {
     durationMs: dur,
     accuracy: totalNotes > 0 ? correctNotes / totalNotes : 0,
   };
-  db.prepare('INSERT INTO exercises (user_id, mode, settings, total_notes, correct_notes, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(req.user.id, mode, JSON.stringify(settings ?? {}), totalNotes, correctNotes, dur, Date.now());
+  const now = Date.now();
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    db.prepare('INSERT INTO exercises (user_id, mode, settings, total_notes, correct_notes, duration_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(req.user.id, mode, JSON.stringify(settings ?? {}), totalNotes, correctNotes, dur, now);
+    const delWrong = db.prepare('DELETE FROM wrong_answers WHERE user_id = ? AND mode = ? AND question = ?');
+    const insWrong = db.prepare('INSERT INTO wrong_answers (user_id, mode, question, wrong_notes, created_at) VALUES (?, ?, ?, ?, ?)');
+    for (const w of wrongs) {
+      delWrong.run(req.user.id, w.mode, w.question);
+      insWrong.run(req.user.id, w.mode, w.question, w.wrongNotes, now);
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw e;
+  }
   res.status(201).json({ summary });
+});
+
+function validOptionalMode(mode) {
+  return mode === undefined || mode === '' || MODES.includes(mode);
+}
+
+api.get('/wrong-answers', auth.requireUser, (req, res) => {
+  const { mode } = req.query;
+  if (!validOptionalMode(mode)) {
+    return fail(res, 400, 'BAD_SETTINGS', '练习模式无效');
+  }
+  const rows = (mode !== undefined && mode !== '')
+    ? db.prepare('SELECT * FROM wrong_answers WHERE user_id = ? AND mode = ? ORDER BY id DESC').all(req.user.id, mode)
+    : db.prepare('SELECT * FROM wrong_answers WHERE user_id = ? ORDER BY id DESC').all(req.user.id);
+  res.json({ items: rows.map(wrongAnswerStudentJson) });
+});
+
+api.post('/exercises/redo', auth.requireUser, (req, res) => {
+  const { ids } = req.body ?? {};
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 50) {
+    return fail(res, 400, 'BAD_SETTINGS', 'ids 必须是 1–50 个不重复整数');
+  }
+  const seen = new Set();
+  for (const x of ids) {
+    if (!Number.isInteger(x) || x < 1 || seen.has(x)) {
+      return fail(res, 400, 'BAD_SETTINGS', 'ids 必须是 1–50 个不重复整数');
+    }
+    seen.add(x);
+  }
+  const getWrong = db.prepare('SELECT * FROM wrong_answers WHERE id = ? AND user_id = ?');
+  const rows = [];
+  for (const id of ids) {
+    const row = getWrong.get(id, req.user.id);
+    if (!row) return fail(res, 404, 'WRONG_ANSWER_NOT_FOUND', '错题记录不存在');
+    rows.push(row);
+  }
+  const mode = rows[0].mode;
+  if (rows.some((r) => r.mode !== mode)) {
+    return fail(res, 400, 'BAD_SETTINGS', '错题必须属于同一练习模式');
+  }
+  const questions = rows.map((r, i) => {
+    const q = parseJsonField(r.question);
+    return { id: i, prompt: q.prompt, answer: q.answer };
+  });
+  const token = issueToken({ mode, settings: { redo: true, ids }, questions, exp: Date.now() + TOKEN_TTL_MS });
+  res.status(201).json({ token, questions });
+});
+
+api.get('/teacher/wrong-answers', auth.requireTeacher, (req, res) => {
+  const { studentId, mode } = req.query;
+  if (!validOptionalMode(mode)) {
+    return fail(res, 400, 'BAD_SETTINGS', '练习模式无效');
+  }
+  let sid = null;
+  if (studentId !== undefined && studentId !== '') {
+    if (!Number.isInteger(Number(studentId))) {
+      return fail(res, 400, 'BAD_SETTINGS', '学员不存在');
+    }
+    sid = Number(studentId);
+    const stu = db.prepare("SELECT id FROM users WHERE id = ? AND role = 'student' AND teacher_id = ?").get(sid, req.user.id);
+    if (!stu) return fail(res, 400, 'BAD_SETTINGS', '学员不存在');
+  }
+  const conds = ["u.role = 'student'", 'u.teacher_id = ?'];
+  const params = [req.user.id];
+  if (sid !== null) {
+    conds.push('u.id = ?');
+    params.push(sid);
+  }
+  if (mode !== undefined && mode !== '') {
+    conds.push('wa.mode = ?');
+    params.push(mode);
+  }
+  const rows = db.prepare(`SELECT wa.*, u.username FROM wrong_answers wa JOIN users u ON u.id = wa.user_id WHERE ${conds.join(' AND ')} ORDER BY wa.id DESC`).all(...params);
+  res.json({ items: rows.map(wrongAnswerTeacherJson) });
+});
+
+api.delete('/teacher/wrong-answers/:id', auth.requireTeacher, (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id)) return fail(res, 404, 'WRONG_ANSWER_NOT_FOUND', '错题记录不存在');
+  const row = db.prepare('SELECT wa.id, u.teacher_id FROM wrong_answers wa JOIN users u ON u.id = wa.user_id WHERE wa.id = ?').get(id);
+  if (!row || row.teacher_id !== req.user.id) {
+    return fail(res, 404, 'WRONG_ANSWER_NOT_FOUND', '错题记录不存在');
+  }
+  db.prepare('DELETE FROM wrong_answers WHERE id = ?').run(id);
+  res.json({ ok: true });
 });

@@ -24,11 +24,13 @@ invite_codes(id INTEGER PK, code TEXT UNIQUE NOT NULL, kind TEXT NOT NULL DEFAUL
 exercises(id INTEGER PK, user_id INTEGER NOT NULL REFERENCES users(id), mode TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval','recognize')), settings TEXT NOT NULL, total_notes INTEGER NOT NULL, correct_notes INTEGER NOT NULL, duration_ms INTEGER NOT NULL, created_at INTEGER NOT NULL)
 bank_questions(id INTEGER PK, mode TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval','recognize')), prompt TEXT NOT NULL, answer TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'teacher', teacher_id INTEGER NULL REFERENCES users(id), created_at INTEGER NOT NULL)
 assignments(id INTEGER PK, teacher_id INTEGER NOT NULL REFERENCES users(id), student_id INTEGER NULL REFERENCES users(id), kind TEXT NOT NULL CHECK(kind IN ('plan','bank')), mode TEXT NULL, settings TEXT NULL, bank_question_id INTEGER NULL REFERENCES bank_questions(id), position INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)
+wrong_answers(id INTEGER PK, user_id INTEGER NOT NULL REFERENCES users(id), mode TEXT NOT NULL CHECK(mode IN ('staff','chord','scale','interval','recognize')), question TEXT NOT NULL, wrong_notes TEXT NOT NULL, created_at INTEGER NOT NULL)
 （管理员不落 users 表：密码走 ADMIN_PASSWORD，见 §5。）
+- wrong_answers=错题集：question=JSON.stringify({prompt, answer})（题目内容+正确答案快照），wrong_notes=JSON.stringify(用户提交的答案)，同一用户同一 mode+question 只保留最新一条（答错时先删同键旧行再插入）。删除仅教师可操作；答对不自动移除。
 - 字段语义：users.role='student'|'teacher'；users.teacher_id=学员所属教师（学员才有，教师为 NULL）；users.expires_at=教师组使用期限（毫秒时间戳，NULL=永久；到期后该教师与其全部学员禁止登录/练习）；users.invite_quota=教师剩余可生成学生邀请码总数。
 - invite_codes.kind='student'|'teacher'；kind='student' 且由教师生成时 teacher_id=生成教师（注册后自动归属该教师）；管理员生成的 student 码 teacher_id=NULL；teacher 码由管理员生成、teacher_id=NULL。
 - assignments：kind='plan' 为练习方案项（mode+settings 必填，bank_question_id 为 NULL）；kind='bank' 为题库题单项（bank_question_id 必填，mode/settings 为 NULL）。student_id=NULL 表示全组默认；student_id=某学员表示该学员个人覆盖。学员生效项=个人项非空时用个人项，否则用组默认项。
-- 迁移：启动时对旧库做幂等迁移——PRAGMA table_info 检测缺列则 ALTER TABLE ADD COLUMN（users 加 role/teacher_id/expires_at/invite_quota，invite_codes 加 kind/teacher_id），并 CREATE TABLE IF NOT EXISTS bank_questions/assignments；数据保留。
+- 迁移：启动时对旧库做幂等迁移——PRAGMA table_info 检测缺列则 ALTER TABLE ADD COLUMN（users 加 role/teacher_id/expires_at/invite_quota，invite_codes 加 kind/teacher_id），并 CREATE TABLE IF NOT EXISTS bank_questions/assignments/wrong_answers；数据保留。
 
 ## 5. 认证
 - 密码哈希：crypto.scryptSync(password, salt, 64)，salt 每用户 16 字节随机，存 hex。
@@ -95,6 +97,12 @@ DELETE /api/teacher/bank-questions/:id -> 200 {ok:true}（仅本人创建，sour
 POST /api/teacher/bank-questions/parse-xml {xml} -> 200 {candidates:[{type,notes,answer,prompt,ok}]}
   解析 MusicXML 文本（body 为 {xml: 字符串}，express.json 1mb 限制内）；把同一 onset（含 <chord/> 后续音）的 2/3/4 个音聚簇为候选题目：2 音→type='interval'、3 音→'triad'、4 音→'seventh'；自动推导答案（复用 deriveRecognizeAnswer），ok=true 表示推导成功；ok=false 的候选含 reason（如 UNKNOWN_INTERVAL/UNKNOWN_CHORD/CLUSTER_SIZE），前端列表展示、教师勾选确认后逐条 POST 入库。其余规模音簇跳过并计入 skipped。解析失败 400 BAD_XML。
 
+### 教师错题集（requireTeacher，仅本人学员）
+GET /api/teacher/wrong-answers[?studentId=&mode=]
+  200 {items:[{id, userId, username, mode, prompt, answer, wrongNotes, createdAt}]}，按 id DESC；studentId 可选过滤到单个学员、mode 可选过滤练习模式；studentId 不是本人学员 -> 400 BAD_SETTINGS。
+DELETE /api/teacher/wrong-answers/:id
+  200 {ok:true}；仅可删除本人学员的错题记录，否则 404 WRONG_ANSWER_NOT_FOUND。
+
 ### 学生布置（requireUser）
 GET /api/my/assignments -> 200 {items:[...]}
   生效项=本人个人项（student_id=本人）非空时用个人项，否则用本人教师（teacher_id）的组默认项；无教师时 []。items 形状同上（plan/bank）。
@@ -119,6 +127,12 @@ POST /api/exercises {mode:'staff'|'chord'|'scale'|'interval'|'recognize', settin
 POST /api/exercises/complete {token, answers, durationMs}
   201 {summary:{mode,totalNotes,correctNotes,durationMs,accuracy}}
   服务端验签+验期（2h），逐题判定后写 exercises 表。answers 数组可含全部或部分题号；缺题按错计。错误码 TOKEN_INVALID / TOKEN_EXPIRED / BAD_ANSWER。
+  判定后把每道答错的题记入 wrong_answers（同用户同 mode+question 先删旧行再插新行，question=JSON.stringify({prompt,answer})，wrong_notes=JSON.stringify(该题提交的 notes)）。
+POST /api/exercises/redo {ids:[错题记录 id 数组，1..50 个不重复整数，必须全部属于当前用户]}
+  201 {token, questions:[{id:0..n, prompt, answer}]}（token 与 /api/exercises 同机制，mode=这些错题的 mode）
+  要求 ids 对应的错题记录全部为同一 mode，否则 400 BAD_SETTINGS；任一 id 不属于当前用户或不存在 -> 404 WRONG_ANSWER_NOT_FOUND。questions 按 ids 顺序取错题快照 {prompt, answer}（id 重映射 0..n）。
+GET /api/wrong-answers[?mode=]（requireUser，本人错题集）
+  200 {items:[{id, mode, prompt, answer, wrongNotes, createdAt}]}，按 id DESC；mode 可选过滤，非法 mode -> 400 BAD_SETTINGS。
 
 ### 其他
 GET /api/health -> 200 {ok:true}（无需登录）
@@ -243,16 +257,18 @@ GET /api/health -> 200 {ok:true}（无需登录）
 - 音程与和弦识别（新增 RecognizePracticeView）：setup=题型单选（音程/三和弦/四和弦，只显示三个名称）+ 题目数量 5–20 + 难度单选（基础/入门/进阶，仅音程题显示，和弦题隐藏）→开始；practicing=单谱表高音谱号渲染堆叠音符（复用 VexFlow，音符含临时升降记号）+ 结构化作答：音程题=允许音程性质按钮组（按当前难度过滤 7/12/24 个，网格排列），和弦题=根音下拉（12 个）+ 性质下拉（三和弦 4 项：大三/小三/减三/增三；四和弦 5 项：属七/大七/小七/半减七/减七）+ 提交按钮；提交后显示「正确！」或「错误，正确答案是 …」；提交后 playChord 播放题面音符（dur 0.9，钢琴音色）；始终手动「下一题」，不自动切题；本地判定与后端 judgeRecognize 一致（intervalName 或 symbol 精确相等）。
 - 和弦题键盘为多选（点击切换选中/取消，选中态可见），提交后逐键标正确/错误并在反馈中列出正确答案音名；单音题保持单选。提交后播放：单音 playNote(题面实际音高)，和弦 playChord(题面和弦各音实际音高)；全对时约 1.2s 自动切下一题，答错不自动切题（保留「下一题」按钮）。
 - AdminView 用户统计表增加「音阶」列（byMode.scale，模式名映射 scale→'音阶'）、「音程」列（byMode.interval，模式名映射 interval→'音程'）与「音程与和弦」列（byMode.recognize，模式名映射 recognize→'音程与和弦'）；增加「角色」列（role student→学员 / teacher→教师，学员另显示 teacherId 归属；教师显示到期时间 expiresAt 与剩余邀请码配额 inviteQuota）。
-- 教师视图（新增 TeacherView，role='teacher' 登录后页头显示「教师管理」入口，未登录/学员不显示）含 4 个 tab：
+- 错题集（新增 WrongBookView，任何已登录用户页头显示「错题集」入口）：本人错题列表（GET /api/wrong-answers，默认全部模式，可按模式筛选五线谱/功能谱/音阶/音程/音程与和弦）+ 每条展示模式标签、题目内容（复用各模式渲染：五线谱/识别题用 StaffDisplay 单谱表、功能谱/音程显示题名与答案音名、音阶显示题名）、「我的答案」与「正确答案」（音名/符号文本）+ 记录时间；支持勾选错题 +「重练所选」按钮（勾选必须同一模式，否则禁用并提示；调用 POST /api/exercises/redo 后携带 {token, questions} 预设进入对应练习视图直接出题）；列表空时显示空状态。
+- 教师视图（新增 TeacherView，role='teacher' 登录后页头显示「教师管理」入口，未登录/学员不显示）含 5 个 tab：
   ① 学生统计：本人学员列表（用户名/创建时间/练习时长/音符总数/正确音符/准确率/分模式列，同管理员统计形状）+ 点击行看该学员练习明细（GET /api/teacher/students/:id）。
   ② 练习布置：一个 scope 切换（全组默认 / 选择某学员个人）+ 当前 scope 布置项列表 + 添加项：可从题库勾选（kind='bank'，按模式过滤搜索）或新建方案项（kind='plan'，选择模式并填写对应 settings，校验同自由练习）；保存=PUT /api/teacher/assignments 整体替换该 scope。
   ③ 题库管理：全校共享题库列表（按模式筛选、显示题目标题/提示）+「添加题目」结构化表单（按模式切换表单字段，对应 §7 题库表单；staff 和弦需音符列表编辑器、chord 自定义需音级列表编辑器、recognize 用在线五线谱编辑器+MusicXML 上传，见下）+ 删除本人题目；POST 校验失败时展示后端返回的 message。
   在线五线谱编辑器（recognize 出题用）：单谱表可切换高音谱号（音域 C4–C6）与低音谱号（音域 E2–C4），并提供「一键清空」按钮删除全部音符；点击谱面添加音符（纵向吸附到最近半音、横向可错开堆叠），点击已添加音符删除它，每个音符可切换升/降/还原记号（拼写影响推导结果）；仅允许 2–4 个音；编辑器实时用本地推导显示「音程：大三度」或「和弦：C7」预览；确认后以 {mode:'recognize', input:{type, notes}} 调 POST。
   MusicXML 上传：题库管理内「上传乐谱 XML」按钮→选择 .xml/.musicxml 文件→读取文本→POST /api/teacher/bank-questions/parse-xml→展示候选列表（音符、推导出的性质/标记、ok 状态）；教师勾选 ok=true 的候选项逐条 POST 入库；显示 skipped 数与 ok=false 的 reason。
   ④ 邀请码：本人生成学生码（maxUses/expiresAt 表单）、列表、删除；顶部显示剩余配额（inviteQuota）。
+  ⑤ 错题集：本人全部学员的错题列表（GET /api/teacher/wrong-answers，可按学生下拉筛选 + 模式筛选）+ 每条展示学员用户名、模式标签、题目内容、学生答案、正确答案、记录时间 + 行内「删除」按钮（DELETE /api/teacher/wrong-answers/:id，确认弹窗）；空状态提示。
 - 首页教师布置区：学员（role='student'）且 GET /api/my/assignments 非空时，在 4 张自由练习卡上方显示「教师布置」区——plan 项渲染为按钮（模式名+关键设置摘要），点击进入对应练习视图并按 settings 直接出题；bank 项按模式分组渲染为按钮（显示题目标题），点击进入对应练习视图并携带 bankIds。教师本人也显示自己的组默认布置区（预览，可进练习）。
-- 练习视图支持预设入口：路由 query 可携带 preset（如 ?preset=1 表示用教师布置项，或直接传 settings/bankIds）；有预设时跳过 setup 直接调 /api/exercises 出题；无预设保持原 setup 流程。
-- api.js 增封装：adminCreateTeacherCode(可选 kind)、adminGetTeachers/adminUpdateTeacher/adminDeleteBankQuestion、teacherGetCodes/teacherCreateCode/teacherDeleteCode、teacherGetStudents/teacherGetStudent、teacherGetAssignments/teacherPutAssignments、teacherGetBankQuestions/teacherCreateBankQuestion/teacherDeleteBankQuestion、myGetAssignments；新增 recognize 相关：parseBankQuestionsXml(xml)、createRecognizeExercise 复用 createExercise；现有封装适配 login/me 返回 role 与 register 返回 role。
+- 练习视图支持预设入口：路由 query 可携带 preset（如 ?preset=1 表示用教师布置项，或直接传 settings/bankIds）；有预设时跳过 setup 直接调 /api/exercises 出题；无预设保持原 setup 流程。另支持重练预设：pendingPreset[模式]={token, questions} 时直接进入 practicing（不调 /api/exercises，直接使用预设的 token/questions 与完整作答流程，complete 不变）。
+- api.js 增封装：adminCreateTeacherCode(可选 kind)、adminGetTeachers/adminUpdateTeacher/adminDeleteBankQuestion、teacherGetCodes/teacherCreateCode/teacherDeleteCode、teacherGetStudents/teacherGetStudent、teacherGetAssignments/teacherPutAssignments、teacherGetBankQuestions/teacherCreateBankQuestion/teacherDeleteBankQuestion、myGetAssignments；新增 recognize 相关：parseBankQuestionsXml(xml)、createRecognizeExercise 复用 createExercise；错题集相关：getWrongAnswers(mode?)、redoExercise(ids)、teacherGetWrongAnswers(filters)、teacherDeleteWrongAnswer(id)；现有封装适配 login/me 返回 role 与 register 返回 role。
 - 构建产物 frontend/dist；npm run build 必须零错误。
 
 ## 9. 本地验证命令（无 Docker 环境，用 Node 24）

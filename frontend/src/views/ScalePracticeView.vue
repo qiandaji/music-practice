@@ -264,11 +264,26 @@ function again() {
   playedMidis.value = []
   keyStates.value = {}
 }
+function applyPreset(p) {
+  clearAdvance()
+  clearPlayTimers()
+  token.value = p.token
+  questions.value = p.questions
+  idx.value = 0
+  startTime.value = Date.now()
+  answers.value = []
+  playedMidis.value = []
+  keyStates.value = {}
+  feedback.value = null
+  summary.value = null
+  phase.value = 'practicing'
+}
 onMounted(() => {
   if (pendingPreset.scale) {
     const p = pendingPreset.scale
     pendingPreset.scale = null
-    start(p)
+    if (p && p.token && Array.isArray(p.questions)) applyPreset(p)
+    else start(p)
   }
 })
 onUnmounted(() => {

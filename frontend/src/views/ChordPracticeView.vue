@@ -197,11 +197,24 @@ function again() {
   selectedMidis.clear()
   keyStates.value = {}
 }
+function applyPreset(p) {
+  token.value = p.token
+  questions.value = p.questions
+  idx.value = 0
+  startTime.value = Date.now()
+  answers.value = []
+  selectedMidis.clear()
+  keyStates.value = {}
+  feedback.value = null
+  summary.value = null
+  phase.value = 'practicing'
+}
 onMounted(() => {
   if (pendingPreset.chord) {
     const p = pendingPreset.chord
     pendingPreset.chord = null
-    start(p)
+    if (p && p.token && Array.isArray(p.questions)) applyPreset(p)
+    else start(p)
   }
 })
 </script>

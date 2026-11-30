@@ -90,4 +90,16 @@ export const api = {
     request('/api/exercises', { method: 'POST', body: { mode, settings } }),
   completeExercise: (token, answers, durationMs) =>
     request('/api/exercises/complete', { method: 'POST', body: { token, answers, durationMs } }),
+  getWrongAnswers: (mode) =>
+    request('/api/wrong-answers' + (mode ? '?mode=' + encodeURIComponent(mode) : '')),
+  redoExercise: (ids) =>
+    request('/api/exercises/redo', { method: 'POST', body: { ids } }),
+  teacherGetWrongAnswers: ({ studentId, mode } = {}) => {
+    const qs = []
+    if (studentId != null) qs.push('studentId=' + encodeURIComponent(studentId))
+    if (mode) qs.push('mode=' + encodeURIComponent(mode))
+    return request('/api/teacher/wrong-answers' + (qs.length ? '?' + qs.join('&') : ''))
+  },
+  teacherDeleteWrongAnswer: (id) =>
+    request('/api/teacher/wrong-answers/' + id, { method: 'DELETE' }),
 }
