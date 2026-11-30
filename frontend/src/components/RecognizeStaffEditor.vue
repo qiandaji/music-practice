@@ -28,11 +28,12 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { Renderer, Stave } from 'vexflow'
-import { pitchClassLabel, pitchToMidi, recognizePreviewText } from '../music.js'
+import { pitchClassLabel, pitchName, pitchToMidi, recognizePreviewText } from '../music.js'
 
 // 在线五线谱编辑器：单谱表（高音 C4–C6 / 低音 E2–C4）、2–4 音
 const props = defineProps({
   notes: { type: Array, default: () => [] },
+  previewMode: { type: String, default: 'recognize' },
 })
 const emit = defineEmits(['update:notes'])
 
@@ -49,7 +50,13 @@ const CLEFS = {
   bass: { startIdx: 5, startOctave: 3, minLine: -1, maxLine: 5, minMidi: 40, maxMidi: 60 },
 }
 
-const previewText = computed(() => recognizePreviewText(props.notes))
+const previewText = computed(() => {
+  if (props.previewMode === 'staff') {
+    if (!props.notes.length) return '点击谱面添加音符'
+    return props.notes.map(pitchName).join(' · ')
+  }
+  return recognizePreviewText(props.notes)
+})
 
 // line 0 = 谱表第五线（高音 F5 / 低音 A3）；+0.5 = 向下一个自然音级
 function lineToNaturalPitch(l, clefName) {

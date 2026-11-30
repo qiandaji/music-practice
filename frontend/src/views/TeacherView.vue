@@ -286,44 +286,12 @@
           </el-form-item>
 
           <template v-if="bankMode === 'staff'">
-            <el-form-item label="题型">
-              <el-radio-group v-model="bankForm.staffType">
-                <el-radio value="note">单音</el-radio>
-                <el-radio value="chord">和弦</el-radio>
-              </el-radio-group>
+            <el-form-item label="谱面编辑器">
+              <div>
+                <RecognizeStaffEditor v-model:notes="bankForm.staffNotes" preview-mode="staff" />
+                <p class="hint" style="margin-bottom:0">单音题：添加 1 个音符；和弦题：添加 2–4 个音符。</p>
+              </div>
             </el-form-item>
-            <template v-if="bankForm.staffType === 'note'">
-              <el-form-item label="音高">
-                <div class="pitch-row">
-                  <el-select v-model="bankForm.noteStep" style="width:80px">
-                    <el-option v-for="s in STEPS" :key="s" :label="s" :value="s" />
-                  </el-select>
-                  <el-select v-model="bankForm.noteAlter" style="width:90px">
-                    <el-option v-for="a in ALTERS" :key="a" :label="alterLabel(a)" :value="a" />
-                  </el-select>
-                  <span>八度</span>
-                  <el-input-number v-model="bankForm.noteOctave" :min="2" :max="6" />
-                </div>
-              </el-form-item>
-            </template>
-            <template v-else>
-              <el-form-item label="和弦音符">
-                <div>
-                  <div v-for="(n, i) in bankForm.chordNotes" :key="i" class="pitch-row" style="margin-bottom:6px">
-                    <el-select v-model="n.step" style="width:80px">
-                      <el-option v-for="s in STEPS" :key="s" :label="s" :value="s" />
-                    </el-select>
-                    <el-select v-model="n.alter" style="width:90px">
-                      <el-option v-for="a in ALTERS" :key="a" :label="alterLabel(a)" :value="a" />
-                    </el-select>
-                    <span>八度</span>
-                    <el-input-number v-model="n.octave" :min="2" :max="6" />
-                    <el-button size="small" :disabled="bankForm.chordNotes.length <= 2" @click="bankForm.chordNotes.splice(i, 1)">移除</el-button>
-                  </div>
-                  <el-button size="small" :disabled="bankForm.chordNotes.length >= 10" @click="bankForm.chordNotes.push({ step: 'C', alter: 0, octave: 4 })">添加音</el-button>
-                </div>
-              </el-form-item>
-            </template>
           </template>
 
           <template v-else-if="bankMode === 'chord'">
@@ -339,7 +307,7 @@
                   <el-option v-for="r in CHORD_ROOTS" :key="r.name" :label="r.name" :value="r.name" />
                 </el-select>
               </el-form-item>
-              <el-form-item label="品质">
+              <el-form-item label="性质">
                 <el-select v-model="bankForm.suffix" style="width:200px">
                   <el-option v-for="q in QUALITIES" :key="q.suffix" :label="q.label" :value="q.suffix" />
                 </el-select>
@@ -540,11 +508,7 @@ const bankDialog = ref(false)
 const bankMode = ref('staff')
 const bankLoading = ref(false)
 const bankForm = reactive({
-  staffType: 'note',
-  noteStep: 'C',
-  noteAlter: 0,
-  noteOctave: 4,
-  chordNotes: [{ step: 'C', alter: 0, octave: 4 }],
+  staffNotes: [],
   chordType: 'symbol',
   rootName: 'C',
   suffix: '',
@@ -742,11 +706,7 @@ async function loadBankQuestions() {
 }
 function openBankDialog() {
   Object.assign(bankForm, {
-    staffType: 'note',
-    noteStep: 'C',
-    noteAlter: 0,
-    noteOctave: 4,
-    chordNotes: [{ step: 'C', alter: 0, octave: 4 }],
+    staffNotes: [],
     chordType: 'symbol',
     rootName: 'C',
     suffix: '',
@@ -763,10 +723,9 @@ function openBankDialog() {
 }
 function buildBankInput() {
   if (bankMode.value === 'staff') {
-    if (bankForm.staffType === 'note') {
-      return { type: 'note', pitch: { step: bankForm.noteStep, alter: bankForm.noteAlter, octave: bankForm.noteOctave } }
-    }
-    return { type: 'chord', notes: bankForm.chordNotes.map((n) => ({ step: n.step, alter: n.alter, octave: n.octave })) }
+    const notes = bankForm.staffNotes.map((n) => ({ step: n.step, alter: n.alter, octave: n.octave }))
+    if (notes.length === 1) return { type: 'note', pitch: notes[0] }
+    return { type: 'chord', notes }
   }
   if (bankMode.value === 'chord') {
     if (bankForm.chordType === 'symbol') {
@@ -792,6 +751,10 @@ function buildBankInput() {
   return { rootName: bankForm.rootName, intervalName: bankForm.intervalName, direction: bankForm.direction }
 }
 async function submitBankQuestion() {
+  if (bankMode.value === 'staff' && (!bankForm.staffNotes || bankForm.staffNotes.length < 1 || bankForm.staffNotes.length > 4)) {
+    ElMessage.warning('五线谱题需要 1–4 个音符')
+    return
+  }
   if (bankMode.value === 'recognize' && (!bankForm.recNotes || bankForm.recNotes.length < 2 || bankForm.recNotes.length > 4)) {
     ElMessage.warning('识别题需要 2–4 个音符')
     return
