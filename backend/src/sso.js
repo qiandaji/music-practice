@@ -205,6 +205,10 @@ function requirePortalSecret(req, res, next) {
   next();
 }
 
+sso.post('/internal/ping', requirePortalSecret, (req, res) => {
+  res.json({ ok: true, system: 'practice' });
+});
+
 sso.post('/internal/link', requirePortalSecret, (req, res) => {
   const body = req.body ?? {};
   const username = typeof body.username === 'string' ? body.username.trim() : '';

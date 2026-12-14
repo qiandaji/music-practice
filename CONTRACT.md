@@ -85,6 +85,11 @@ PUT /api/admin/settings/sso {enabled, portalInternalUrl, portalPublicUrl, secret
   enabled 布尔；portalInternalUrl/portalPublicUrl 为空串或合法 http(s) URL（非法 -> 400 BAD_SETTINGS），空串=写入空值并保持为空（不回退环境变量）；
   secret 省略/undefined=保持不变，空串=清除并保持为空（不回退环境变量），非空=写入 meta（≥8 字符，否则 400 BAD_SETTINGS）。
   全部写入 meta 表：sso_enabled('1'|'0') / sso_portal_internal_url / sso_portal_public_url / sso_secret。
+POST /api/admin/settings/sso/test {portalInternalUrl?, secret?} -> 200 {ok:boolean, message:string}
+  测试门户连接：portalInternalUrl 省略取当前生效配置，空串/非法 -> 400 BAD_SETTINGS；secret 非空用传入值，省略/空串用已保存密钥，均无 -> 400 BAD_SETTINGS。
+  先 GET {internal}/healthz（5 秒超时）确认门户可达；再 POST {internal}/internal/sso/redeem（X-System: practice、X-Portal-Secret: 密钥、体 {ticket:''}）探测密钥：
+  返回 400（票据格式错误）视为密钥正确、系统已接入 -> {ok:true,message:'连接成功：门户可达，通信密钥校验通过'}；
+  401 且 detail 含「密钥」 -> ok:false 密钥不正确；detail 含「未接入」 -> ok:false 门户尚未配置系统编码 practice；网络失败/超时/404/其他状态 -> ok:false 带可读原因。
 
 ### 教师（requireTeacher 中间件，校验 mp_session 且 role='teacher'）
 GET /api/teacher/invite-codes -> 200 {codes:[{id,code,maxUses,usedCount,expiresAt,createdAt}]}（本人生成的学生码，createdAt 倒序）

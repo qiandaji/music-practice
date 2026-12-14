@@ -22,8 +22,13 @@ const auth = await import('../src/auth.js');
 const redeemed = new Set();
 const redeemCalls = [];
 let denyNext = 0;
+let portalSystemMissing = false;
 
 const portal = http.createServer((req, res) => {
+  if (req.method === 'GET' && req.url === '/healthz') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return res.end('{"ok":true}');
+  }
   if (req.method !== 'POST' || req.url !== '/internal/sso/redeem') {
     res.writeHead(404, { 'content-type': 'application/json' });
     return res.end('{"detail":"not found"}');
@@ -47,6 +52,10 @@ const portal = http.createServer((req, res) => {
       denyNext -= 1;
       res.writeHead(401, { 'content-type': 'application/json' });
       return res.end('{"detail":"密钥错误"}');
+    }
+    if (portalSystemMissing) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      return res.end('{"detail":"该系统未接入门户"}');
     }
     if (system !== 'practice' || headerSecret !== PORTAL_SECRET) {
       res.writeHead(401, { 'content-type': 'application/json' });
@@ -558,3 +567,96 @@ test('GET/PUT /api/admin/settings/sso：校验、写 meta、密钥不回显与�
   assert.equal(get2Body.portalPublicUrl, 'https://portal.example.com');
 });
 
+test('POST /api/admin/settings/sso/test：可达与密钥校验、密钥错、未接入、不可达、非法地址、未登录', async () => {
+  const ck = await adminCookie();
+  const headers = { 'content-type': 'application/json', cookie: ck };
+  const post = (body) =>
+    fetch(base + '/api/admin/settings/sso/test', { method: 'POST', headers, body: JSON.stringify(body) });
+
+  const noAuth = await fetch(base + '/api/admin/settings/sso/test', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(noAuth.status, 401);
+
+  const ok = await post({});
+  assert.equal(ok.status, 200);
+  const okBody = await ok.json();
+  assert.equal(okBody.ok, true);
+  assert.match(okBody.message, /连接成功/);
+
+  const okInline = await post({ secret: SECRET });
+  assert.equal(okInline.status, 200);
+  assert.equal((await okInline.json()).ok, true);
+
+  const badSecret = await post({ secret: 'wrong-secret-xyz' });
+  assert.equal(badSecret.status, 200);
+  const badSecretBody = await badSecret.json();
+  assert.equal(badSecretBody.ok, false);
+  assert.match(badSecretBody.message, /密钥不正确/);
+
+  portalSystemMissing = true;
+  const missing = await post({});
+  portalSystemMissing = false;
+  assert.equal(missing.status, 200);
+  const missingBody = await missing.json();
+  assert.equal(missingBody.ok, false);
+  assert.match(missingBody.message, /尚未配置系统编码 practice/);
+
+  const unreachable = await post({ portalInternalUrl: 'http://127.0.0.1:1' });
+  assert.equal(unreachable.status, 200);
+  const unreachableBody = await unreachable.json();
+  assert.equal(unreachableBody.ok, false);
+  assert.match(unreachableBody.message, /无法连接门户内网地址/);
+
+  const badUrl = await post({ portalInternalUrl: 'ftp://x' });
+  assert.equal(badUrl.status, 400);
+  assert.deepEqual(await badUrl.json(), {
+    error: { code: 'BAD_SETTINGS', message: '请先填写合法的门户内网地址（http(s)）' },
+  });
+
+  const emptyUrl = await post({ portalInternalUrl: '' });
+  assert.equal(emptyUrl.status, 400);
+
+  const badHealth = http.createServer((req, res) => {
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end('{"detail":"not found"}');
+  });
+  await new Promise((resolve) => badHealth.listen(0, '127.0.0.1', resolve));
+  const noPortal = await post({ portalInternalUrl: 'http://127.0.0.1:' + badHealth.address().port });
+  badHealth.close();
+  assert.equal(noPortal.status, 200);
+  const noPortalBody = await noPortal.json();
+  assert.equal(noPortalBody.ok, false);
+  assert.match(noPortalBody.message, /健康检查失败（HTTP 404）/);
+
+  await fetch(base + '/api/admin/settings/sso', {
+    method: 'PUT', headers,
+    body: JSON.stringify({ enabled: true, portalInternalUrl: 'http://127.0.0.1:1', portalPublicUrl: '', secret: '' }),
+  });
+  const noSecret = await post({ portalInternalUrl: process.env.PORTAL_INTERNAL_URL });
+  assert.equal(noSecret.status, 400);
+  assert.deepEqual(await noSecret.json(), {
+    error: { code: 'BAD_SETTINGS', message: '请先填写通信密钥' },
+  });
+  deleteSsoMeta();
+});
+
+
+
+test('/internal/ping：正确密钥返回 ok，错误或缺失密钥 401', async () => {
+  const ok = await fetch(base + '/internal/ping', {
+    method: 'POST',
+    headers: { 'x-portal-secret': PORTAL_SECRET },
+  });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { ok: true, system: 'practice' });
+  const wrong = await fetch(base + '/internal/ping', {
+    method: 'POST',
+    headers: { 'x-portal-secret': 'nope' },
+  });
+  assert.equal(wrong.status, 401);
+  const missing = await fetch(base + '/internal/ping', { method: 'POST' });
+  assert.equal(missing.status, 401);
+});

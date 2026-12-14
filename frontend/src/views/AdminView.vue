@@ -195,9 +195,18 @@
               </el-form-item>
               <el-form-item>
                 <el-button type="primary" :loading="ssoSaving" @click="saveSso">保存设置</el-button>
+                <el-button :loading="ssoTesting" @click="testSso">测试连接</el-button>
                 <el-button v-if="ssoHasSecret" type="danger" plain @click="clearSsoSecret">清除密钥</el-button>
               </el-form-item>
             </el-form>
+            <el-alert
+              v-if="ssoTestResult"
+              :type="ssoTestResult.ok ? 'success' : 'error'"
+              :title="ssoTestResult.message"
+              :closable="false"
+              show-icon
+              style="margin-bottom: 8px"
+            />
             <p class="hint">保存后立即生效；密钥只写入不回显。启用后登录页会显示「门户登录」按钮。</p>
           </el-card>
         </el-tab-pane>
@@ -275,6 +284,8 @@ const newPwd = ref('')
 const confirmPwd = ref('')
 const pwdLoading = ref(false)
 const ssoSaving = ref(false)
+const ssoTesting = ref(false)
+const ssoTestResult = ref(null)
 const ssoHasSecret = ref(false)
 const ssoForm = ref({ enabled: false, portalInternalUrl: '', portalPublicUrl: '', secret: '' })
 
@@ -524,6 +535,7 @@ async function loadSso() {
     ssoForm.value.portalPublicUrl = s.portalPublicUrl || ''
     ssoForm.value.secret = ''
     ssoHasSecret.value = !!s.hasSecret
+    ssoTestResult.value = null
   } catch (e) {
     ElMessage.error(e.message)
   }
@@ -550,6 +562,24 @@ async function saveSso() {
     ElMessage.error(e.message)
   } finally {
     ssoSaving.value = false
+  }
+}
+
+async function testSso() {
+  ssoTesting.value = true
+  ssoTestResult.value = null
+  try {
+    const payload = { portalInternalUrl: ssoForm.value.portalInternalUrl.trim() }
+    if (ssoForm.value.secret !== '') payload.secret = ssoForm.value.secret
+    const r = await api.adminTestSsoConnection(payload)
+    ssoTestResult.value = { ok: !!r.ok, message: r.message || '' }
+    if (r.ok) ElMessage.success(r.message || '连接成功')
+    else ElMessage.error(r.message || '连接失败')
+  } catch (e) {
+    ssoTestResult.value = { ok: false, message: e.message }
+    ElMessage.error(e.message)
+  } finally {
+    ssoTesting.value = false
   }
 }
 

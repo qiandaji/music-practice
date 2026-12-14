@@ -69,6 +69,8 @@ export const api = {
   adminGetSsoSettings: () => request('/api/admin/settings/sso'),
   adminSaveSsoSettings: (settings) =>
     request('/api/admin/settings/sso', { method: 'PUT', body: settings }),
+  adminTestSsoConnection: (payload) =>
+    request('/api/admin/settings/sso/test', { method: 'POST', body: payload }),
 
   teacherGetCodes: () => request('/api/teacher/invite-codes'),
   teacherCreateCode: (maxUses, expiresAt) =>

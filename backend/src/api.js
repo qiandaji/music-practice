@@ -510,6 +510,71 @@ api.put('/admin/settings/sso', auth.requireAdmin, (req, res) => {
   });
 });
 
+function describeFetchError(e) {
+  if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) return '请求超时（5 秒）';
+  const code = e && e.cause && e.cause.code;
+  if (code) return '连接失败（' + code + '）';
+  return '连接失败（' + (e && e.message ? e.message : '未知错误') + '）';
+}
+
+async function readPortalDetail(res) {
+  try {
+    const j = await res.json();
+    if (j && typeof j.detail === 'string') return j.detail;
+    return typeof j === 'string' ? j : JSON.stringify(j ?? '');
+  } catch {
+    return '';
+  }
+}
+
+api.post('/admin/settings/sso/test', auth.requireAdmin, async (req, res) => {
+  const b = req.body ?? {};
+  const cfg = resolveSsoConfig();
+  let internal;
+  if (b.portalInternalUrl === undefined || b.portalInternalUrl === null) internal = cfg.internal;
+  else if (typeof b.portalInternalUrl === 'string') internal = b.portalInternalUrl.trim().replace(/\/+$/, '');
+  else return fail(res, 400, 'BAD_SETTINGS', '门户内网地址必须是 http(s) 地址');
+  if (!internal || !/^https?:\/\//.test(internal)) {
+    return fail(res, 400, 'BAD_SETTINGS', '请先填写合法的门户内网地址（http(s)）');
+  }
+  const secret = typeof b.secret === 'string' && b.secret !== '' ? b.secret : cfg.secret;
+  if (!secret) return fail(res, 400, 'BAD_SETTINGS', '请先填写通信密钥');
+  const signal = AbortSignal.timeout(5000);
+  try {
+    const health = await fetch(internal + '/healthz', { method: 'GET', signal });
+    if (!health.ok) {
+      return res.json({ ok: false, message: '门户内网地址可访问，但健康检查失败（HTTP ' + health.status + '）' });
+    }
+  } catch (e) {
+    return res.json({ ok: false, message: '无法连接门户内网地址：' + describeFetchError(e) });
+  }
+  let redeem;
+  try {
+    redeem = await fetch(internal + '/internal/sso/redeem', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'X-System': 'practice', 'X-Portal-Secret': secret },
+      body: JSON.stringify({ ticket: '' }),
+      signal,
+    });
+  } catch (e) {
+    return res.json({ ok: false, message: '门户健康检查通过，但调用票据兑换接口失败：' + describeFetchError(e) });
+  }
+  if (redeem.status === 400) {
+    return res.json({ ok: true, message: '连接成功：门户可达，通信密钥校验通过' });
+  }
+  const detail = await readPortalDetail(redeem);
+  const suffix = detail ? '：' + detail : '';
+  if (redeem.status === 401) {
+    if (detail.includes('密钥')) return res.json({ ok: false, message: '门户可达，但通信密钥不正确' });
+    if (detail.includes('未接入')) return res.json({ ok: false, message: '门户可达，但门户尚未配置系统编码 practice' });
+    return res.json({ ok: false, message: '门户可达，但认证失败（HTTP 401' + suffix + '）' });
+  }
+  if (redeem.status === 404) {
+    return res.json({ ok: false, message: '门户可达，但未找到 /internal/sso/redeem 接口（请检查内网地址是否指向门户服务）' });
+  }
+  return res.json({ ok: false, message: '门户可达，但接口返回异常（HTTP ' + redeem.status + suffix + '）' });
+});
+
 api.delete('/admin/users/:userId/exercises', auth.requireAdmin, (req, res) => {
   const id = Number(req.params.userId);
   if (!Number.isInteger(id)) return fail(res, 404, 'USER_NOT_FOUND', '用户不存在');
