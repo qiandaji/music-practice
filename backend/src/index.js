@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from './config.js';
 import { api } from './api.js';
+import { sso } from './sso.js';
 import { getAdminPassword } from './auth.js';
 
 export const app = express();
@@ -12,6 +13,7 @@ app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
 app.use('/api', api);
+app.use(sso);
 
 if (fs.existsSync(config.staticDir)) {
   app.use(express.static(config.staticDir, { index: 'index.html' }));

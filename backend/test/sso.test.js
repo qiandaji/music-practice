@@ -1,0 +1,426 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mp-sso-test-'));
+process.env.DATA_DIR = dataDir;
+process.env.ADMIN_PASSWORD = 'admin123';
+process.env.SESSION_SECRET = 'test-session-secret';
+
+const SECRET = 'practice-sso-secret';
+// 契约 §1：票据签名、redeem 认证、internal 认证共用同一把系统密钥
+const PORTAL_SECRET = SECRET;
+
+const { app } = await import('../src/index.js');
+const { db } = await import('../src/db.js');
+const auth = await import('../src/auth.js');
+
+const redeemed = new Set();
+const redeemCalls = [];
+let denyNext = 0;
+
+const portal = http.createServer((req, res) => {
+  if (req.method !== 'POST' || req.url !== '/internal/sso/redeem') {
+    res.writeHead(404, { 'content-type': 'application/json' });
+    return res.end('{"detail":"not found"}');
+  }
+  let raw = '';
+  req.on('data', (chunk) => {
+    raw += chunk;
+  });
+  req.on('end', () => {
+    const headerSecret = req.headers['x-portal-secret'] || '';
+    const system = req.headers['x-system'] || '';
+    let body = {};
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      return res.end('{"detail":"格式错"}');
+    }
+    redeemCalls.push({ system, secret: headerSecret, ticket: body.ticket });
+    if (denyNext > 0) {
+      denyNext -= 1;
+      res.writeHead(401, { 'content-type': 'application/json' });
+      return res.end('{"detail":"密钥错误"}');
+    }
+    if (system !== 'practice' || headerSecret !== PORTAL_SECRET) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      return res.end('{"detail":"密钥错误"}');
+    }
+    const payloadB64 = String(body.ticket || '').split('.')[0];
+    let payload;
+    try {
+      payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    } catch {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      return res.end('{"detail":"格式错"}');
+    }
+    if (redeemed.has(payload.nonce)) {
+      res.writeHead(409, { 'content-type': 'application/json' });
+      return res.end('{"detail":"票据已使用"}');
+    }
+    redeemed.add(payload.nonce);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        portal_user_id: 7,
+        local_user_id: payload.luid,
+        name: payload.name,
+        phone: payload.phone,
+      })
+    );
+  });
+});
+
+function sign(payloadB64) {
+  return crypto.createHmac('sha256', SECRET).update(payloadB64).digest('base64url');
+}
+
+function ticketFor(uid, overrides = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    v: 1,
+    aud: 'practice',
+    sub: 7,
+    luid: String(uid),
+    phone: null,
+    name: '张三',
+    nonce: crypto.randomBytes(16).toString('hex'),
+    iat: now,
+    exp: now + 60,
+    ...overrides,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  return { ticket: payloadB64 + '.' + sign(payloadB64), payload };
+}
+
+function sessionCookie(res) {
+  for (const raw of res.headers.getSetCookie()) {
+    if (raw.startsWith('mp_session=')) return raw;
+  }
+  return null;
+}
+
+function cookiePair(raw) {
+  return raw.split(';')[0];
+}
+
+let server;
+let base;
+
+test.before(async () => {
+  await new Promise((resolve) => portal.listen(0, '127.0.0.1', resolve));
+  process.env.PORTAL_INTERNAL_URL = 'http://127.0.0.1:' + portal.address().port;
+  process.env.PORTAL_PUBLIC_URL = 'https://portal.example.com';
+  process.env.SSO_SECRET = SECRET;
+  server = app.listen(0);
+  await new Promise((resolve) => server.once('listening', resolve));
+  base = 'http://127.0.0.1:' + server.address().port;
+});
+
+test.after(() => {
+  server?.close();
+  portal.close();
+});
+
+const STUDENT = { username: 'sso_student', password: 'student-pass-1' };
+
+function createUser(username, password, role = 'student') {
+  const salt = auth.newSalt();
+  const info = db
+    .prepare('INSERT INTO users (username, password_hash, salt, role, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run(username, auth.hashPassword(password, salt), salt, role, Date.now());
+  return Number(info.lastInsertRowid);
+}
+
+test('正确票据：302 + mp_session，且现有鉴权端点接受该 Cookie', async () => {
+  const uid = createUser(STUDENT.username, STUDENT.password);
+  const { ticket } = ticketFor(uid);
+
+  const res = await fetch(base + '/sso?ticket=' + encodeURIComponent(ticket), { redirect: 'manual' });
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), '/');
+  assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+
+  const raw = sessionCookie(res);
+  assert.ok(raw, '应下发 mp_session');
+  assert.match(raw, /HttpOnly/);
+  assert.match(raw, /SameSite=Lax/);
+  assert.match(raw, /Path=\//);
+  assert.match(raw, /Max-Age=2592000/);
+  console.log('[cookie] ' + raw.replace(/=([^;]{6})[^;]*/, '=$1…'));
+
+  const me = await fetch(base + '/api/auth/me', { headers: { cookie: cookiePair(raw) } });
+  assert.equal(me.status, 200);
+  const body = await me.json();
+  assert.equal(body.user.id, uid);
+  assert.equal(body.user.username, STUDENT.username);
+});
+
+test('票据经门户 redeem 校验：X-System 与 X-Portal-Secret 正确', async () => {
+  const uid = createUser('sso_redeem_probe', 'probe-pass-1');
+  const { ticket } = ticketFor(uid);
+  const before = redeemCalls.length;
+  const res = await fetch(base + '/sso?ticket=' + encodeURIComponent(ticket), { redirect: 'manual' });
+  assert.equal(res.status, 302);
+  assert.equal(redeemCalls.length, before + 1);
+  const call = redeemCalls.at(-1);
+  assert.equal(call.system, 'practice');
+  assert.equal(call.secret, PORTAL_SECRET);
+  assert.equal(call.ticket, ticket);
+});
+
+test('伪造签名 / aud 不符 / 过期 全部拒绝且不下发 Cookie', async () => {
+  const uid = db.prepare('SELECT id FROM users WHERE username = ?').get(STUDENT.username).id;
+
+  const forged = ticketFor(uid);
+  const forgedTicket = forged.ticket.slice(0, -3) + 'AAA';
+  const forgedRes = await fetch(base + '/sso?ticket=' + encodeURIComponent(forgedTicket), { redirect: 'manual' });
+  assert.equal(forgedRes.status, 401);
+  assert.equal(sessionCookie(forgedRes), null);
+
+  const wrongAud = ticketFor(uid, { aud: 'room' });
+  const audRes = await fetch(base + '/sso?ticket=' + encodeURIComponent(wrongAud.ticket), { redirect: 'manual' });
+  assert.equal(audRes.status, 401);
+  assert.equal(sessionCookie(audRes), null);
+
+  const now = Math.floor(Date.now() / 1000);
+  const expired = ticketFor(uid, { iat: now - 120, exp: now - 60 });
+  const expiredRes = await fetch(base + '/sso?ticket=' + encodeURIComponent(expired.ticket), { redirect: 'manual' });
+  assert.equal(expiredRes.status, 410);
+  assert.equal(sessionCookie(expiredRes), null);
+
+  const tamperedBody = ticketFor(uid, { luid: '1' });
+  const parts = tamperedBody.ticket.split('.');
+  const payload = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+  payload.luid = '999999';
+  const tamperedB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const tampered = tamperedB64 + '.' + parts[1];
+  const tamperedRes = await fetch(base + '/sso?ticket=' + encodeURIComponent(tampered), { redirect: 'manual' });
+  assert.equal(tamperedRes.status, 401);
+  assert.equal(sessionCookie(tamperedRes), null);
+});
+
+test('失败页：中文文案 + 返回门户 + 安全响应头', async () => {
+  const res = await fetch(base + '/sso?ticket=abc.def', { redirect: 'manual' });
+  assert.equal(res.status, 401);
+  assert.equal(res.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  const html = await res.text();
+  assert.match(html, /无法通过门户登录/);
+  assert.match(html, /返回门户/);
+  assert.match(html, /https:\/\/portal\.example\.com/);
+});
+
+test('重放：同一票据第二次拒绝（本地 nonce 缓存）', async () => {
+  const uid = createUser('sso_replay', 'replay-pass-1');
+  const { ticket } = ticketFor(uid);
+  const first = await fetch(base + '/sso?ticket=' + encodeURIComponent(ticket), { redirect: 'manual' });
+  assert.equal(first.status, 302);
+  const second = await fetch(base + '/sso?ticket=' + encodeURIComponent(ticket), { redirect: 'manual' });
+  assert.equal(second.status, 409);
+  assert.equal(sessionCookie(second), null);
+  const html = await second.text();
+  assert.match(html, /已被使用/);
+});
+
+test('重放：门户 redeem 返回 409 时拒绝登录', async () => {
+  const uid = createUser('sso_replay_portal', 'replay-pass-2');
+  const { ticket, payload } = ticketFor(uid);
+  redeemed.add(payload.nonce);
+  const res = await fetch(base + '/sso?ticket=' + encodeURIComponent(ticket), { redirect: 'manual' });
+  assert.equal(res.status, 409);
+  assert.equal(sessionCookie(res), null);
+});
+
+test('门户 redeem 返回 401（密钥不匹配/不可信）时拒绝登录', async () => {
+  const uid = createUser('sso_internal_401', 'internal-pass-1');
+  const { ticket } = ticketFor(uid);
+  denyNext = 1;
+  const res = await fetch(base + '/sso?ticket=' + encodeURIComponent(ticket), { redirect: 'manual' });
+  assert.equal(res.status, 401);
+  assert.equal(sessionCookie(res), null);
+  assert.match(await res.text(), /门户未能确认这次登录/);
+});
+
+test('门户不可达 → 502 且不建会话', async () => {
+  const uid = db.prepare('SELECT id FROM users WHERE username = ?').get('sso_internal_401').id;
+  const { ticket } = ticketFor(uid);
+  const saved = process.env.PORTAL_INTERNAL_URL;
+  process.env.PORTAL_INTERNAL_URL = 'http://127.0.0.1:1';
+  try {
+    const res = await fetch(base + '/sso?ticket=' + encodeURIComponent(ticket), { redirect: 'manual' });
+    assert.equal(res.status, 502);
+    assert.equal(sessionCookie(res), null);
+  } finally {
+    process.env.PORTAL_INTERNAL_URL = saved;
+  }
+});
+
+test('本地账号不存在 → 403 且不建会话', async () => {
+  const { ticket } = ticketFor(987654);
+  const res = await fetch(base + '/sso?ticket=' + encodeURIComponent(ticket), { redirect: 'manual' });
+  assert.equal(res.status, 403);
+  assert.equal(sessionCookie(res), null);
+  assert.match(await res.text(), /联系管理员/);
+});
+
+test('缺少 ticket → 400 错误页', async () => {
+  const res = await fetch(base + '/sso', { redirect: 'manual' });
+  assert.equal(res.status, 400);
+  assert.equal(res.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.equal(sessionCookie(res), null);
+});
+
+test('SSO_SECRET 缺失：/sso 与 /internal/* 一律 503', async () => {
+  const saved = process.env.SSO_SECRET;
+  delete process.env.SSO_SECRET;
+  try {
+    const ssoRes = await fetch(base + '/sso?ticket=whatever', { redirect: 'manual' });
+    assert.equal(ssoRes.status, 503);
+    assert.equal(ssoRes.headers.get('referrer-policy'), 'no-referrer');
+    for (const [name, body] of [
+      ['link', { username: STUDENT.username }],
+      ['verify', { account: STUDENT.username, password: STUDENT.password }],
+      ['provision', { name: '李四', username: 'sso_prov_503' }],
+    ]) {
+      const res = await fetch(base + '/internal/' + name, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-portal-secret': PORTAL_SECRET },
+        body: JSON.stringify(body),
+      });
+      assert.equal(res.status, 503, name + ' 应 503');
+      assert.deepEqual(await res.json(), { detail: '本系统未配置 SSO 密钥' });
+    }
+    assert.equal(db.prepare('SELECT id FROM users WHERE username = ?').get('sso_prov_503'), undefined);
+  } finally {
+    process.env.SSO_SECRET = saved;
+  }
+});
+
+test('/internal/* 密钥错误或缺失 → 401', async () => {
+  const paths = [
+    ['link', { username: STUDENT.username }],
+    ['verify', { account: STUDENT.username, password: STUDENT.password }],
+    ['provision', { name: '王五', username: 'sso_wrong_secret' }],
+  ];
+  for (const [name, body] of paths) {
+    const wrong = await fetch(base + '/internal/' + name, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-portal-secret': 'nope' },
+      body: JSON.stringify(body),
+    });
+    assert.equal(wrong.status, 401, name + ' 错误密钥应 401');
+    assert.deepEqual(await wrong.json(), { detail: '密钥错误' });
+
+    const missing = await fetch(base + '/internal/' + name, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    assert.equal(missing.status, 401, name + ' 缺少密钥应 401');
+  }
+  assert.equal(db.prepare('SELECT id FROM users WHERE username = ?').get('sso_wrong_secret'), undefined);
+});
+
+function portalPost(name, body) {
+  return fetch(base + '/internal/' + name, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-portal-secret': PORTAL_SECRET },
+    body: JSON.stringify(body),
+  });
+}
+
+test('/internal/link 按 username 查询', async () => {
+  const uid = db.prepare('SELECT id FROM users WHERE username = ?').get(STUDENT.username).id;
+  const found = await portalPost('link', { username: STUDENT.username });
+  assert.equal(found.status, 200);
+  assert.deepEqual(await found.json(), {
+    found: true,
+    local_user_id: String(uid),
+    name: STUDENT.username,
+    account: STUDENT.username,
+  });
+
+  const missing = await portalPost('link', { username: 'no_such_user_xyz' });
+  assert.equal(missing.status, 200);
+  assert.deepEqual(await missing.json(), { found: false });
+
+  const empty = await portalPost('link', {});
+  assert.equal(empty.status, 400);
+});
+
+test('/internal/verify 只用用户名+密码校验，不建会话', async () => {
+  const uid = db.prepare('SELECT id FROM users WHERE username = ?').get(STUDENT.username).id;
+  const ok = await portalPost('verify', { account: STUDENT.username, password: STUDENT.password });
+  assert.equal(ok.status, 200);
+  const okBody = await ok.json();
+  assert.equal(okBody.ok, true);
+  assert.equal(okBody.local_user_id, String(uid));
+  assert.equal(okBody.account, STUDENT.username);
+  assert.equal(okBody.name, STUDENT.username);
+  assert.equal(sessionCookie(ok), null);
+
+  const bad = await portalPost('verify', { account: STUDENT.username, password: 'wrong-pass' });
+  assert.equal(bad.status, 401);
+  assert.deepEqual(await bad.json(), { detail: '账号或密码错误' });
+  assert.equal(sessionCookie(bad), null);
+
+  const ghost = await portalPost('verify', { account: 'no_such_user_xyz', password: 'whatever' });
+  assert.equal(ghost.status, 401);
+});
+
+test('/internal/provision：创建、幂等、密码可登录', async () => {
+  const first = await portalPost('provision', {
+    name: '李四',
+    phone: null,
+    username: 'sso_provisioned',
+    password: 'prov-pass-123',
+  });
+  assert.equal(first.status, 200);
+  const firstBody = await first.json();
+  assert.equal(firstBody.ok, true);
+  assert.equal(firstBody.created, true);
+  assert.equal(firstBody.account, 'sso_provisioned');
+  assert.equal(typeof firstBody.local_user_id, 'string');
+
+  const second = await portalPost('provision', { name: '李四', username: 'sso_provisioned' });
+  assert.equal(second.status, 200);
+  const secondBody = await second.json();
+  assert.equal(secondBody.created, false);
+  assert.equal(secondBody.local_user_id, firstBody.local_user_id);
+
+  const login = await fetch(base + '/api/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: 'sso_provisioned', password: 'prov-pass-123' }),
+  });
+  assert.equal(login.status, 200);
+  assert.equal((await login.json()).user.username, 'sso_provisioned');
+
+  const missing = await portalPost('provision', { name: '无用户名' });
+  assert.equal(missing.status, 400);
+
+  const randomPwd = await portalPost('provision', { name: '随机密码', username: 'sso_provisioned_random' });
+  assert.equal(randomPwd.status, 200);
+  const randomBody = await randomPwd.json();
+  assert.equal(randomBody.created, true);
+  const row = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(Number(randomBody.local_user_id));
+  assert.equal(row.password_hash.length, 128);
+  assert.ok(!JSON.stringify(randomBody).includes('password'));
+});
+
+test('/internal/provision：用户名已被教师账号占用 → 409', async () => {
+  const teacher = 'sso_teacher_name';
+  createUser(teacher, 'teacher-pass-1', 'teacher');
+  const res = await portalPost('provision', { name: '老师', username: teacher });
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).detail, '用户名已被教师账号占用');
+});
