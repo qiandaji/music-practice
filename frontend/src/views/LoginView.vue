@@ -55,7 +55,13 @@ async function submit() {
     const data = await api.login(username.value.trim(), password.value)
     state.user = data.user
     ElMessage.success('登录成功')
-    go('home')
+    if (data.user.role === 'admin') {
+      state.isAdmin = true
+      go('admin')
+    } else {
+      state.isAdmin = false
+      go('home')
+    }
   } catch (e) {
     ElMessage.error(e.message)
   } finally {

@@ -140,8 +140,12 @@ export function requireTeacher(req, res, next) {
   });
 }
 
+export function hasAdminSession(req) {
+  return Boolean(verifyCookie(req, 'mp_admin'));
+}
+
 export function requireAdmin(req, res, next) {
-  if (!verifyCookie(req, 'mp_admin')) {
+  if (!hasAdminSession(req)) {
     return res.status(401).json({ error: { code: 'AUTH_REQUIRED', message: '需要管理员登录' } });
   }
   next();

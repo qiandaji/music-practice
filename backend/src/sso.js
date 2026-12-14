@@ -274,7 +274,7 @@ export function registerWithInviteCode({ username, password, inviteCode }) {
   if (invalidReason) {
     return { ok: false, status: 400, code: 'INVITE_EXHAUSTED', message: invalidReason };
   }
-  if (db.prepare('SELECT id FROM users WHERE username = ?').get(uname)) {
+  if (uname.toLowerCase() === 'admin' || db.prepare('SELECT id FROM users WHERE username = ?').get(uname)) {
     return { ok: false, status: 409, code: 'USERNAME_TAKEN', message: '用户名已被占用' };
   }
   const salt = auth.newSalt();
@@ -357,6 +357,9 @@ sso.post('/internal/provision', requirePortalSecret, (req, res) => {
   const username = typeof body.username === 'string' ? body.username.trim() : '';
   if (!username) {
     return res.status(400).json({ detail: '缺少 username' });
+  }
+  if (username.toLowerCase() === 'admin') {
+    return res.status(409).json({ detail: '用户名为系统保留' });
   }
   const existing = db.prepare('SELECT id, username, role FROM users WHERE username = ?').get(username);
   if (existing) {

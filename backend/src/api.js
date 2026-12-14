@@ -241,7 +241,16 @@ api.post('/auth/login', (req, res) => {
   if (typeof username !== 'string' || typeof password !== 'string') {
     return fail(res, 401, 'INVALID_CREDENTIALS', '用户名或密码错误');
   }
-  const row = db.prepare('SELECT * FROM users WHERE username = ?').get(username.trim());
+  const uname = username.trim();
+  if (uname === 'admin') {
+    if (!auth.verifyAdminPassword(password)) {
+      return fail(res, 401, 'INVALID_CREDENTIALS', '用户名或密码错误');
+    }
+    auth.clearUserSession(res);
+    auth.issueAdminSession(res);
+    return res.json({ user: { id: null, username: 'admin', role: 'admin' } });
+  }
+  const row = db.prepare('SELECT * FROM users WHERE username = ?').get(uname);
   if (!row || !auth.verifyPassword(password, row.salt, row.password_hash)) {
     return fail(res, 401, 'INVALID_CREDENTIALS', '用户名或密码错误');
   }
@@ -254,17 +263,24 @@ api.post('/auth/login', (req, res) => {
       return fail(res, 403, 'GROUP_EXPIRED', '教师组已过期');
     }
   }
+  auth.clearAdminSession(res);
   auth.issueUserSession(res, row.id);
   res.json({ user: { id: row.id, username: row.username, role: row.role } });
 });
 
 api.post('/auth/logout', (req, res) => {
   auth.clearUserSession(res);
+  auth.clearAdminSession(res);
   res.json({ ok: true });
 });
 
-api.get('/auth/me', auth.requireUser, (req, res) => {
-  res.json({ user: { id: req.user.id, username: req.user.username, role: req.user.role } });
+api.get('/auth/me', (req, res) => {
+  if (auth.hasAdminSession(req)) {
+    return res.json({ user: { id: null, username: 'admin', role: 'admin' } });
+  }
+  auth.requireUser(req, res, () => {
+    res.json({ user: { id: req.user.id, username: req.user.username, role: req.user.role } });
+  });
 });
 
 api.post('/auth/password', auth.requireUser, (req, res) => {

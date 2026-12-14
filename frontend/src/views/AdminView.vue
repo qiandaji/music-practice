@@ -1,15 +1,9 @@
 <template>
   <div class="page">
     <el-card v-if="!store.isAdmin">
-      <template #header><b>管理员登录</b></template>
-      <el-form label-width="80px" style="max-width: 360px" @submit.prevent="login">
-        <el-form-item label="管理员密码">
-          <el-input v-model="adminPassword" type="password" show-password @keyup.enter="login" />
-        </el-form-item>
-        <el-form-item>
-          <el-button type="primary" :loading="loginLoading" @click="login">登录</el-button>
-        </el-form-item>
-      </el-form>
+      <template #header><b>管理员后台</b></template>
+      <p class="hint">请使用用户名 admin 登录管理员账号。</p>
+      <el-button type="primary" @click="go('login')">前往登录</el-button>
     </el-card>
 
     <template v-else>
@@ -258,11 +252,9 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { api } from '../api.js'
-import { state as store } from '../store.js'
+import { state as store, go } from '../store.js'
 
 const tab = ref('invites')
-const adminPassword = ref('')
-const loginLoading = ref(false)
 const loading = ref(false)
 const codes = ref([])
 const users = ref([])
@@ -348,27 +340,6 @@ function settingsText(s) {
   return parts.join(' · ')
 }
 
-async function login() {
-  if (!adminPassword.value) {
-    ElMessage.warning('请输入管理员密码')
-    return
-  }
-  loginLoading.value = true
-  try {
-    await api.adminLogin(adminPassword.value)
-    store.isAdmin = true
-    adminPassword.value = ''
-    ElMessage.success('管理员登录成功')
-    loadInvites()
-    loadUsers()
-    loadTeachers()
-    loadSso()
-  } catch (e) {
-    ElMessage.error(e.message)
-  } finally {
-    loginLoading.value = false
-  }
-}
 async function loadInvites() {
   loading.value = true
   try {

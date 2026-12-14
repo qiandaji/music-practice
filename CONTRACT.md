@@ -47,13 +47,15 @@ wrong_answers(id INTEGER PK, user_id INTEGER NOT NULL REFERENCES users(id), mode
 ### 认证
 POST /api/auth/register {username, password, inviteCode}
   201 {user:{id,username,role}}；错误码：USERNAME_TAKEN / WEAK_PASSWORD(密码<6位) / INVALID_INVITE / INVITE_EXPIRED / INVITE_EXHAUSTED
-  username 2–24 字符。邀请码 kind='teacher' → 注册为教师（role='teacher'，teacher_id=NULL，invite_quota=0，expires_at=NULL）；
+  username 2–24 字符；'admin'（不区分大小写）为系统保留用户名，返回 409 USERNAME_TAKEN。邀请码 kind='teacher' → 注册为教师（role='teacher'，teacher_id=NULL，invite_quota=0，expires_at=NULL）；
   kind='student' → role='student'，teacher_id=该码的 teacher_id（管理员码为 NULL，即无教师归属）。
   成功时邀请码 used_count+1，并自动登录（发 mp_session cookie）；used_count+1 后若 >= max_uses，同一事务内物理删除该邀请码。
 POST /api/auth/login {username, password}
   200 {user:{id,username,role}} 并 set cookie；401 INVALID_CREDENTIALS；403 ACCOUNT_EXPIRED（教师账号到期）/ GROUP_EXPIRED（学员所属教师组到期）
-POST /api/auth/logout -> 200 {ok:true}，清 cookie
-GET /api/auth/me -> 200 {user:{id,username,role}}；401 UNAUTHORIZED
+  管理员登录：username 为 'admin' 且 password 为管理员密码（ADMIN_PASSWORD / meta admin_password，沿用原密码）→ 200 {user:{id:null, username:'admin', role:'admin'}} 并 set mp_admin cookie（同时清 mp_session）；密码错误同样 401 INVALID_CREDENTIALS。
+  普通用户登录成功 → set mp_session 并清 mp_admin。
+POST /api/auth/logout -> 200 {ok:true}，清 mp_session 与 mp_admin cookie
+GET /api/auth/me -> 200 {user:{id,username,role}}（有 mp_admin 会话时返回 {id:null,username:'admin',role:'admin'}）；401 UNAUTHORIZED
 POST /api/auth/password {oldPassword,newPassword}（requireUser）
   200 {ok:true}；400 OLD_PASSWORD_WRONG(原密码错误) / 400 WEAK_PASSWORD(新密码<6位)
 GET /api/auth/sso-status -> 200 {enabled:boolean, portalUrl:string|null}（公开，无认证）
@@ -264,13 +266,13 @@ POST /internal/provision {username,password?} -> 200 {ok:true,local_user_id,crea
 - recognize：{mode:'recognize', input:{type:'interval'|'triad'|'seventh', notes:[pitch...]}}——校验与推导见 §7 recognize；prompt {type:'recognize', sub, notes, clef: 最低音 midi<60?'bass':'treble'}；answer {kind:'interval', intervalName} 或 {kind:'chord', symbol, nameZh}。
 
 ## 8. 前端要求（frontend 子代理范围）
-- 视图：注册（用户名+密码+邀请码）、登录、首页（5 张自由练习模式卡：五线谱/功能谱/音阶/音程/音程与和弦 + 教师布置区，见下）、五线谱练习、功能谱练习、音阶练习、音程练习、教师（见下）、管理员（密码登录；邀请码管理：列表/生成/删除，生成时可选 kind 学生/教师；教师管理 tab：教师列表/生成教师邀请码/设置使用期限与邀请码配额/删除教师；用户统计：总表+单用户明细+行内「清除统计」「删除用户」+表头「清空全部统计」，全部带确认弹窗；系统设置 tab：SSO 启用开关 + 门户内网地址 + 门户公网地址 + SSO 密钥（已设置时输入框留空保持不变，并提供「清除密钥」按钮），保存调 PUT /api/admin/settings/sso）。
+- 视图：注册（用户名+密码+邀请码）、登录、首页（5 张自由练习模式卡：五线谱/功能谱/音阶/音程/音程与和弦 + 教师布置区，见下）、五线谱练习、功能谱练习、音阶练习、音程练习、教师（见下）、管理员（管理员账号登录后进入，AdminView 不再有独立密码登录卡片；邀请码管理：列表/生成/删除，生成时可选 kind 学生/教师；教师管理 tab：教师列表/生成教师邀请码/设置使用期限与邀请码配额/删除教师；用户统计：总表+单用户明细+行内「清除统计」「删除用户」+表头「清空全部统计」，全部带确认弹窗；系统设置 tab：SSO 启用开关 + 门户内网地址 + 门户公网地址 + SSO 密钥（已设置时输入框留空保持不变，并提供「清除密钥」按钮），保存调 PUT /api/admin/settings/sso）。
 - PianoKeyboard.vue：屏幕钢琴键固定 C4–C6 两个八度（白键+黑键，宽度自适应容器，移动端无需横向滚动）；按键有 Web Audio 合成音（短包络振荡器，无外部音频资源）；选中/正确/错误视觉状态；白键不显示音名文字（黑键本无文字），保留 title 悬停提示。
 - StaffDisplay.vue：用 vexflow 渲染；单音题显示对应单谱表（treble/bass），当前待弹音高亮；多音和弦题若音跨两侧（既有 midi>=60 又有 midi<60）渲染大谱表（treble+bass 两行 Stave，Brace 连接，midi>=60 进 treble、<60 进 bass，各音含临时升降记号），全部同侧则单谱表。
 - 练习流程：设置→开始→逐题作答（即时反馈，错题显示正确答案）→提交 complete→显示本次汇总（正确数/总数/准确率/用时）。提交答案后立即播放该题音频（Web Audio 合成音）。自动切题规则：五线谱提交正确→播放后约 1.2s 自动切下一题（最后一题自动完成）；音阶全对→音阶播放完成后自动切下一题；任何模式答错一律不自动切题，保留「下一题」手动按钮；功能谱始终手动「下一题」（不自动切题）。
 - api.js 封装 §6 全部端点（fetch + credentials）；未登录跳转登录页。
-- 页头：未登录仅显示「管理员」按钮（直达管理员密码登录）；普通用户登录后显示「首页/修改密码/退出登录」，不显示「管理员」；管理员登录后显示「退出登录」（管理员可在 AdminView 内修改密码）。
-- 登录页：本地登录表单 + 「注册」按钮；若 GET /api/auth/sso-status 返回 enabled=true，表单下方显示「门户登录」按钮（点击跳转 portalUrl，新窗口打开）。登录/注册/管理员登录表单均 @submit.prevent（密码框回车触发登录，不得刷新页面）。
+- 页头：未登录不显示任何登录按钮；普通用户登录后显示「首页/错题集/修改密码/退出登录」（教师另有「教师管理」），不显示「管理员」；管理员（用户名 admin）登录后显示「管理员后台/退出登录」，进入即显示管理员后台（管理员可在 AdminView 内修改密码）。
+- 登录页：本地登录表单（用户名+密码）+「注册」按钮；管理员用用户名 admin 与管理员密码从同一登录表单登录（无独立「管理员」登录按钮）；若 GET /api/auth/sso-status 返回 enabled=true，表单下方显示「门户登录」按钮（点击跳转 portalUrl，新窗口打开）。登录/注册表单均 @submit.prevent（密码框回车触发登录，不得刷新页面）。
 - 修改密码：用户=页头「修改密码」弹窗（原密码/新密码/确认）→ POST /api/auth/password；管理员=AdminView 已登录工具栏「修改密码」弹窗 → POST /api/admin/password。成功后提示并清空表单。
 - 五线谱练习 setup：难度单选（基础/入门/进阶）只显示三个难度名称，不显示具体说明文字。
 - 功能谱练习 setup：题目数量 + 和弦品质复选（9 种中文名 checkbox，默认全选、至少选 1，开始练习时把所选 suffix 传入 settings.qualities）。
