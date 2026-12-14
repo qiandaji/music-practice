@@ -366,6 +366,8 @@ test('/internal/verify 只用用户名+密码校验，不建会话', async () =>
   assert.equal(okBody.local_user_id, String(uid));
   assert.equal(okBody.account, STUDENT.username);
   assert.equal(okBody.name, STUDENT.username);
+  assert.equal(okBody.phone, '');
+  assert.equal(okBody.username, STUDENT.username);
   assert.equal(sessionCookie(ok), null);
 
   const bad = await portalPost('verify', { account: STUDENT.username, password: 'wrong-pass' });

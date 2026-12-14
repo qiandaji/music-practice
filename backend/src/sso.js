@@ -229,7 +229,123 @@ sso.post('/internal/verify', requirePortalSecret, (req, res) => {
   if (!row || !auth.verifyPassword(password, row.salt, row.password_hash)) {
     return res.status(401).json({ detail: '账号或密码错误' });
   }
-  res.json({ ok: true, local_user_id: String(row.id), name: row.username, account: row.username });
+  res.json({
+    ok: true,
+    local_user_id: String(row.id),
+    name: row.username,
+    account: row.username,
+    phone: '',
+    username: row.username,
+  });
+});
+
+function normalizeInviteCode(raw) {
+  return typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+}
+
+function inviteInvalidReason(inv, now) {
+  if (inv.expires_at !== null && inv.expires_at <= now) return '邀请码已过期';
+  if (inv.used_count >= inv.max_uses) return '邀请码已用完';
+  return '';
+}
+
+export function registerWithInviteCode({ username, password, inviteCode }) {
+  if (typeof username !== 'string' || username.trim().length < 2 || username.trim().length > 24) {
+    return { ok: false, status: 400, code: 'INVALID_USERNAME', message: '用户名长度需为 2–24 个字符' };
+  }
+  if (typeof password !== 'string' || password.length < 6) {
+    return { ok: false, status: 400, code: 'WEAK_PASSWORD', message: '密码至少 6 位' };
+  }
+  const code = normalizeInviteCode(inviteCode);
+  if (!code) {
+    return { ok: false, status: 400, code: 'INVALID_INVITE', message: '邀请码无效' };
+  }
+  const uname = username.trim();
+  const inv = db.prepare('SELECT * FROM invite_codes WHERE code = ?').get(code);
+  if (!inv) return { ok: false, status: 400, code: 'INVALID_INVITE', message: '邀请码无效' };
+  const invalidReason = inviteInvalidReason(inv, Date.now());
+  if (invalidReason === '邀请码已过期') {
+    return { ok: false, status: 400, code: 'INVITE_EXPIRED', message: invalidReason };
+  }
+  if (invalidReason) {
+    return { ok: false, status: 400, code: 'INVITE_EXHAUSTED', message: invalidReason };
+  }
+  if (db.prepare('SELECT id FROM users WHERE username = ?').get(uname)) {
+    return { ok: false, status: 409, code: 'USERNAME_TAKEN', message: '用户名已被占用' };
+  }
+  const salt = auth.newSalt();
+  const hash = auth.hashPassword(password, salt);
+  const now = Date.now();
+  const role = inv.kind === 'teacher' ? 'teacher' : 'student';
+  const teacherId = role === 'student' ? inv.teacher_id : null;
+  let userId;
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const r = db.prepare('INSERT INTO users (username, password_hash, salt, role, teacher_id, expires_at, invite_quota, created_at) VALUES (?, ?, ?, ?, ?, NULL, 0, ?)')
+      .run(uname, hash, salt, role, teacherId, now);
+    userId = Number(r.lastInsertRowid);
+    const upd = db.prepare('UPDATE invite_codes SET used_count = used_count + 1 WHERE id = ? AND used_count < max_uses').run(inv.id);
+    if (upd.changes !== 1) {
+      db.exec('ROLLBACK');
+      return { ok: false, status: 400, code: 'INVITE_EXHAUSTED', message: '邀请码已用完' };
+    }
+    const cur = db.prepare('SELECT used_count FROM invite_codes WHERE id = ?').get(inv.id);
+    if (cur && cur.used_count >= inv.max_uses) {
+      db.prepare('DELETE FROM invite_codes WHERE id = ?').run(inv.id);
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch {}
+    throw e;
+  }
+  return { ok: true, status: 201, userId, username: uname, role, kind: role };
+}
+
+sso.post('/internal/invite/preview', requirePortalSecret, (req, res) => {
+  const body = req.body ?? {};
+  const code = normalizeInviteCode(body.code);
+  if (!code) {
+    return res.status(400).json({ detail: '缺少 code' });
+  }
+  const inv = db.prepare('SELECT * FROM invite_codes WHERE code = ?').get(code);
+  if (!inv) {
+    return res.json({ found: false });
+  }
+  const reason = inviteInvalidReason(inv, Date.now());
+  const kind = inv.kind === 'teacher' ? 'teacher' : 'student';
+  const out = {
+    found: true,
+    valid: !reason,
+    reason,
+    account_type: 'username',
+    kind,
+    identity_label: kind === 'teacher' ? '教师' : '学生',
+  };
+  if (inv.teacher_id !== null && inv.teacher_id !== undefined) {
+    const teacher = db.prepare('SELECT username FROM users WHERE id = ?').get(inv.teacher_id);
+    if (teacher) out.account_name = teacher.username;
+  }
+  res.json(out);
+});
+
+sso.post('/internal/invite/register', requirePortalSecret, (req, res) => {
+  const body = req.body ?? {};
+  const result = registerWithInviteCode({
+    username: body.username,
+    password: body.password,
+    inviteCode: body.code,
+  });
+  if (!result.ok) {
+    return res.status(result.status).json({ detail: result.message });
+  }
+  res.json({
+    ok: true,
+    local_user_id: String(result.userId),
+    account: result.username,
+    name: result.username,
+    kind: result.kind,
+    role: result.role,
+  });
 });
 
 sso.post('/internal/provision', requirePortalSecret, (req, res) => {
