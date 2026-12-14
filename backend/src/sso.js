@@ -1,6 +1,6 @@
 import express from 'express';
 import crypto from 'node:crypto';
-import { db } from './db.js';
+import { db, metaGet } from './db.js';
 import * as auth from './auth.js';
 
 const AUD = 'practice';
@@ -9,16 +9,31 @@ const REDEEM_TIMEOUT_MS = 5000;
 
 export const sso = express.Router();
 
+function metaOrEnv(metaKey, envName) {
+  const v = metaGet(metaKey);
+  if (v !== null) return v;
+  return process.env[envName] || '';
+}
+
+export function resolveSsoConfig() {
+  const secret = metaOrEnv('sso_secret', 'SSO_SECRET');
+  const internal = metaOrEnv('sso_portal_internal_url', 'PORTAL_INTERNAL_URL').replace(/\/+$/, '');
+  const publicUrl = metaOrEnv('sso_portal_public_url', 'PORTAL_PUBLIC_URL').replace(/\/+$/, '');
+  const configured = Boolean(secret && internal);
+  const enabled = metaOrEnv('sso_enabled', '') !== '0' && configured;
+  return { secret, internal, publicUrl, configured, enabled, hasSecret: Boolean(secret) };
+}
+
 function ssoSecret() {
-  return process.env.SSO_SECRET || '';
+  return resolveSsoConfig().secret;
 }
 
 function portalInternalUrl() {
-  return (process.env.PORTAL_INTERNAL_URL || '').replace(/\/+$/, '');
+  return resolveSsoConfig().internal;
 }
 
 function portalPublicUrl() {
-  return (process.env.PORTAL_PUBLIC_URL || '').replace(/\/+$/, '');
+  return resolveSsoConfig().publicUrl;
 }
 
 function safeEqual(a, b) {
@@ -156,8 +171,8 @@ function localUserId(data, payload) {
 }
 
 sso.get('/sso', async (req, res) => {
-  if (!ssoSecret()) {
-    return errorPage(res, 503, '本系统未配置 SSO 密钥，暂时无法通过门户登录。');
+  if (!resolveSsoConfig().configured) {
+    return errorPage(res, 503, '本系统未配置 SSO 密钥或门户地址，暂时无法通过门户登录。');
   }
   const parsed = parseTicket(typeof req.query.ticket === 'string' ? req.query.ticket : '');
   if (parsed.payload === undefined) {

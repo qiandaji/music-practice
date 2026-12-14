@@ -171,6 +171,36 @@
             </el-table>
           </el-dialog>
         </el-tab-pane>
+
+        <el-tab-pane label="系统设置" name="settings">
+          <el-card style="max-width: 680px">
+            <template #header><b>门户单点登录（SSO）</b></template>
+            <el-form label-width="130px">
+              <el-form-item label="启用门户登录">
+                <el-switch v-model="ssoForm.enabled" />
+              </el-form-item>
+              <el-form-item label="门户内网地址">
+                <el-input v-model="ssoForm.portalInternalUrl" placeholder="http://portal:8080" />
+              </el-form-item>
+              <el-form-item label="门户公网地址">
+                <el-input v-model="ssoForm.portalPublicUrl" placeholder="https://portal.example.com" />
+              </el-form-item>
+              <el-form-item label="通信密钥">
+                <el-input
+                  v-model="ssoForm.secret"
+                  type="password"
+                  show-password
+                  :placeholder="ssoHasSecret ? '已配置，留空保持不变' : '至少 8 位'"
+                />
+              </el-form-item>
+              <el-form-item>
+                <el-button type="primary" :loading="ssoSaving" @click="saveSso">保存设置</el-button>
+                <el-button v-if="ssoHasSecret" type="danger" plain @click="clearSsoSecret">清除密钥</el-button>
+              </el-form-item>
+            </el-form>
+            <p class="hint">保存后立即生效；密钥只写入不回显。启用后登录页会显示「门户登录」按钮。</p>
+          </el-card>
+        </el-tab-pane>
       </el-tabs>
       <el-dialog v-model="teacherDialog" title="教师设置" width="440px">
         <el-form label-width="90px">
@@ -244,6 +274,9 @@ const oldPwd = ref('')
 const newPwd = ref('')
 const confirmPwd = ref('')
 const pwdLoading = ref(false)
+const ssoSaving = ref(false)
+const ssoHasSecret = ref(false)
+const ssoForm = ref({ enabled: false, portalInternalUrl: '', portalPublicUrl: '', secret: '' })
 
 function openPwdDialog() {
   oldPwd.value = ''
@@ -318,6 +351,7 @@ async function login() {
     loadInvites()
     loadUsers()
     loadTeachers()
+    loadSso()
   } catch (e) {
     ElMessage.error(e.message)
   } finally {
@@ -482,11 +516,68 @@ async function openUser(row) {
     ElMessage.error(e.message)
   }
 }
+async function loadSso() {
+  try {
+    const s = await api.adminGetSsoSettings()
+    ssoForm.value.enabled = !!s.enabled
+    ssoForm.value.portalInternalUrl = s.portalInternalUrl || ''
+    ssoForm.value.portalPublicUrl = s.portalPublicUrl || ''
+    ssoForm.value.secret = ''
+    ssoHasSecret.value = !!s.hasSecret
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+function ssoPayload() {
+  const p = {
+    enabled: !!ssoForm.value.enabled,
+    portalInternalUrl: ssoForm.value.portalInternalUrl.trim(),
+    portalPublicUrl: ssoForm.value.portalPublicUrl.trim(),
+  }
+  if (ssoForm.value.secret !== '') p.secret = ssoForm.value.secret
+  return p
+}
+
+async function saveSso() {
+  ssoSaving.value = true
+  try {
+    const s = await api.adminSaveSsoSettings(ssoPayload())
+    ssoForm.value.secret = ''
+    ssoHasSecret.value = !!s.hasSecret
+    ElMessage.success(s.enabled ? 'SSO 设置已保存并启用' : 'SSO 设置已保存')
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    ssoSaving.value = false
+  }
+}
+
+async function clearSsoSecret() {
+  try {
+    await ElMessageBox.confirm('确定清除门户通信密钥？清除后无法通过门户登录。', '清除密钥', { type: 'warning' })
+  } catch (e) {
+    return
+  }
+  ssoSaving.value = true
+  try {
+    const s = await api.adminSaveSsoSettings({ ...ssoPayload(), secret: '' })
+    ssoForm.value.secret = ''
+    ssoHasSecret.value = !!s.hasSecret
+    ElMessage.success('密钥已清除')
+  } catch (e) {
+    ElMessage.error(e.message)
+  } finally {
+    ssoSaving.value = false
+  }
+}
+
 onMounted(() => {
   if (store.isAdmin) {
     loadInvites()
     loadUsers()
     loadTeachers()
+    loadSso()
   }
 })
 </script>

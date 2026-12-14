@@ -4,6 +4,7 @@ import { db, metaSet } from './db.js';
 import * as auth from './auth.js';
 import * as music from './music.js';
 import { parseMusicXml } from './musicxml.js';
+import { resolveSsoConfig } from './sso.js';
 
 export const api = express.Router();
 
@@ -321,6 +322,11 @@ api.post('/auth/password', auth.requireUser, (req, res) => {
   res.json({ ok: true });
 });
 
+api.get('/auth/sso-status', (req, res) => {
+  const cfg = resolveSsoConfig();
+  res.json({ enabled: cfg.enabled && Boolean(cfg.publicUrl), portalUrl: cfg.publicUrl || null });
+});
+
 api.post('/admin/login', (req, res) => {
   const { password } = req.body ?? {};
   if (typeof password !== 'string' || !auth.verifyAdminPassword(password)) {
@@ -491,6 +497,57 @@ api.delete('/admin/bank-questions/:id', auth.requireAdmin, (req, res) => {
     throw e;
   }
   res.json({ ok: true });
+});
+
+function validHttpUrlOrEmpty(s) {
+  return typeof s === 'string' && (s === '' || /^https?:\/\//.test(s));
+}
+
+api.get('/admin/settings/sso', auth.requireAdmin, (req, res) => {
+  const cfg = resolveSsoConfig();
+  res.json({
+    enabled: cfg.enabled,
+    hasSecret: cfg.hasSecret,
+    portalInternalUrl: cfg.internal || null,
+    portalPublicUrl: cfg.publicUrl || null,
+  });
+});
+
+api.put('/admin/settings/sso', auth.requireAdmin, (req, res) => {
+  const b = req.body ?? {};
+  if (typeof b.enabled !== 'boolean') {
+    return fail(res, 400, 'BAD_SETTINGS', 'enabled 必须是布尔值');
+  }
+  const internal = typeof b.portalInternalUrl === 'string' ? b.portalInternalUrl.trim() : null;
+  const publicUrl = typeof b.portalPublicUrl === 'string' ? b.portalPublicUrl.trim() : null;
+  if (internal === null || !validHttpUrlOrEmpty(internal)) {
+    return fail(res, 400, 'BAD_SETTINGS', '门户内网地址必须是 http(s) 地址或留空');
+  }
+  if (publicUrl === null || !validHttpUrlOrEmpty(publicUrl)) {
+    return fail(res, 400, 'BAD_SETTINGS', '门户公网地址必须是 http(s) 地址或留空');
+  }
+  if (b.secret !== undefined && b.secret !== null) {
+    if (typeof b.secret !== 'string') {
+      return fail(res, 400, 'BAD_SETTINGS', '密钥必须是字符串');
+    }
+    if (b.secret !== '' && b.secret.length < 8) {
+      return fail(res, 400, 'BAD_SETTINGS', '密钥至少 8 位');
+    }
+  }
+  metaSet('sso_enabled', b.enabled ? '1' : '0');
+  metaSet('sso_portal_internal_url', internal);
+  metaSet('sso_portal_public_url', publicUrl);
+  if (b.secret !== undefined && b.secret !== null) {
+    metaSet('sso_secret', b.secret);
+  }
+  const cfg = resolveSsoConfig();
+  res.json({
+    ok: true,
+    enabled: cfg.enabled,
+    hasSecret: cfg.hasSecret,
+    portalInternalUrl: cfg.internal || null,
+    portalPublicUrl: cfg.publicUrl || null,
+  });
 });
 
 api.delete('/admin/users/:userId/exercises', auth.requireAdmin, (req, res) => {

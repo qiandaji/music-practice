@@ -37,6 +37,7 @@ wrong_answers(id INTEGER PK, user_id INTEGER NOT NULL REFERENCES users(id), mode
 - 会话：cookie 格式 base64url(JSON).HMAC-SHA256(secret, payload)。用户 cookie 名 mp_session，payload {uid, exp}，TTL 30 天；管理员 cookie 名 mp_admin，payload {exp}，TTL 12 小时。教师与学员共用 mp_session。
 - 会话密钥：优先环境变量 SESSION_SECRET，否则首次启动随机生成并持久化到 meta 表。
 - 管理员密码：ADMIN_PASSWORD 环境变量；未设置则随机生成并打印日志（沿用 score-library 行为）。管理员修改密码后持久化到 meta 表 admin_password，此后 meta 优先于 ADMIN_PASSWORD 环境变量。
+- 门户 SSO 配置（meta 优先于环境变量，key 见下）：sso_secret / sso_portal_internal_url / sso_portal_public_url / sso_enabled。resolveSsoConfig 读取：四个 meta 键（sso_secret / sso_portal_internal_url / sso_portal_public_url / sso_enabled）只要存在即作为权威值（含空串），不存在才回落 env SSO_SECRET / PORTAL_INTERNAL_URL / PORTAL_PUBLIC_URL。enabled = meta sso_enabled 非 '0' 且 secret 与 internal 均已配置（meta sso_enabled='0' 强制关闭，即使环境变量已配）。管理员在 AdminView「系统设置」页签配置，密钥不回显（只返回 hasSecret）。
 - 邀请码：服务端生成，8 位，字符集 ABCDEFGHJKLMNPQRSTUVWXYZ23456789（无易混淆字符），大写。
 - 角色与到期校验：requireUser 从 users 读 {id,username,role,teacher_id,expires_at}（学生另 JOIN 其教师的 expires_at）。role='teacher' 且自身 expires_at<=now → 403 ACCOUNT_EXPIRED（账号已过期）；role='student' 且所属教师 expires_at<=now → 403 GROUP_EXPIRED（教师组已过期）。login 与 requireUser 均执行该校验；管理员 mp_admin 不受影响。
 - requireTeacher = requireUser 后校验 req.user.role==='teacher'，否则 403 FORBIDDEN（需要教师身份）。
@@ -55,6 +56,8 @@ POST /api/auth/logout -> 200 {ok:true}，清 cookie
 GET /api/auth/me -> 200 {user:{id,username,role}}；401 UNAUTHORIZED
 POST /api/auth/password {oldPassword,newPassword}（requireUser）
   200 {ok:true}；400 OLD_PASSWORD_WRONG(原密码错误) / 400 WEAK_PASSWORD(新密码<6位)
+GET /api/auth/sso-status -> 200 {enabled:boolean, portalUrl:string|null}（公开，无认证）
+  enabled=resolveSsoConfig().enabled 且 public 已配置；portalUrl=public（未配置为 null）。前端登录页据此显示「门户登录」按钮。
 
 ### 管理员（requireAdmin 中间件，校验 mp_admin cookie）
 POST /api/admin/login {password} -> 200 {ok:true} 并 set cookie；401 INVALID_CREDENTIALS
@@ -77,6 +80,11 @@ GET /api/admin/stats -> 200 {users:[{id,username,role,teacherId,expiresAt,invite
   仅统计已完成练习；accuracy = correctNotes/totalNotes（0~1，无数据为 null）；byMode 中无该模式数据为 null。expiresAt/inviteQuota 仅教师行有值（学员行 null/0）。
 GET /api/admin/stats/:userId -> 200 {user:{id,username,role,teacherId},exercises:[{id,mode,settings,totalNotes,correctNotes,durationMs,createdAt}]}（最近 200 条，倒序）
 DELETE /api/admin/bank-questions/:id -> 200 {ok:true}；404 QUESTION_NOT_FOUND
+GET /api/admin/settings/sso -> 200 {enabled:boolean, hasSecret:boolean, portalInternalUrl:string|null, portalPublicUrl:string|null}
+PUT /api/admin/settings/sso {enabled, portalInternalUrl, portalPublicUrl, secret?} -> 200 {ok:true, enabled, hasSecret, portalInternalUrl, portalPublicUrl}
+  enabled 布尔；portalInternalUrl/portalPublicUrl 为空串或合法 http(s) URL（非法 -> 400 BAD_SETTINGS），空串=写入空值并保持为空（不回退环境变量）；
+  secret 省略/undefined=保持不变，空串=清除并保持为空（不回退环境变量），非空=写入 meta（≥8 字符，否则 400 BAD_SETTINGS）。
+  全部写入 meta 表：sso_enabled('1'|'0') / sso_portal_internal_url / sso_portal_public_url / sso_secret。
 
 ### 教师（requireTeacher 中间件，校验 mp_session 且 role='teacher'）
 GET /api/teacher/invite-codes -> 200 {codes:[{id,code,maxUses,usedCount,expiresAt,createdAt}]}（本人生成的学生码，createdAt 倒序）
@@ -136,6 +144,15 @@ GET /api/wrong-answers[?mode=]（requireUser，本人错题集）
 
 ### 其他
 GET /api/health -> 200 {ok:true}（无需登录）
+
+### 门户 SSO（非 /api 前缀，契约与 portal/CONTRACT.md v1 对齐）
+GET /sso?ticket=<payload>.<sig>
+  · 本地验签（HMAC-SHA256，aud='practice'，v=1，exp>=now，nonce 32 位 hex）→ 本地内存 nonce 防重放 → 调门户 POST {PORTAL_INTERNAL_URL}/internal/sso/redeem（头 X-System: practice、X-Portal-Secret: secret，体 {ticket}）→ 非 200 渲染中文错误页（Referrer-Policy: no-referrer，含「返回门户」链接）→ 200 按 local_user_id 载入本地用户 → issueUserSession → 302 /。
+  · secret 或 portal_internal_url 未配置 -> 503 错误页；非 200 一律不建会话。
+POST /internal/link {username} -> 200 {found:true,local_user_id,name,account} | {found:false}（X-Portal-Secret 错误 401；未配置 503）
+POST /internal/verify {account,password} -> 200 {ok:true,local_user_id,name,account} | 401 {detail:"账号或密码错误"}（practice 的 account=用户名）
+POST /internal/provision {username,password?} -> 200 {ok:true,local_user_id,created:true|false,account} | 400 缺字段 | 409 用户名被教师占用
+  创建 role='student' 用户，password 缺省时随机生成（不返回）；已存在（学员）幂等 created:false。
 
 ## 7. 题目生成与判定
 ### staff（五线谱练习，含难度）
@@ -242,13 +259,13 @@ GET /api/health -> 200 {ok:true}（无需登录）
 - recognize：{mode:'recognize', input:{type:'interval'|'triad'|'seventh', notes:[pitch...]}}——校验与推导见 §7 recognize；prompt {type:'recognize', sub, notes, clef: 最低音 midi<60?'bass':'treble'}；answer {kind:'interval', intervalName} 或 {kind:'chord', symbol, nameZh}。
 
 ## 8. 前端要求（frontend 子代理范围）
-- 视图：注册（用户名+密码+邀请码）、登录、首页（5 张自由练习模式卡：五线谱/功能谱/音阶/音程/音程与和弦 + 教师布置区，见下）、五线谱练习、功能谱练习、音阶练习、音程练习、教师（见下）、管理员（密码登录；邀请码管理：列表/生成/删除，生成时可选 kind 学生/教师；教师管理 tab：教师列表/生成教师邀请码/设置使用期限与邀请码配额/删除教师；用户统计：总表+单用户明细+行内「清除统计」「删除用户」+表头「清空全部统计」，全部带确认弹窗）。
+- 视图：注册（用户名+密码+邀请码）、登录、首页（5 张自由练习模式卡：五线谱/功能谱/音阶/音程/音程与和弦 + 教师布置区，见下）、五线谱练习、功能谱练习、音阶练习、音程练习、教师（见下）、管理员（密码登录；邀请码管理：列表/生成/删除，生成时可选 kind 学生/教师；教师管理 tab：教师列表/生成教师邀请码/设置使用期限与邀请码配额/删除教师；用户统计：总表+单用户明细+行内「清除统计」「删除用户」+表头「清空全部统计」，全部带确认弹窗；系统设置 tab：SSO 启用开关 + 门户内网地址 + 门户公网地址 + SSO 密钥（已设置时输入框留空保持不变，并提供「清除密钥」按钮），保存调 PUT /api/admin/settings/sso）。
 - PianoKeyboard.vue：屏幕钢琴键固定 C4–C6 两个八度（白键+黑键，宽度自适应容器，移动端无需横向滚动）；按键有 Web Audio 合成音（短包络振荡器，无外部音频资源）；选中/正确/错误视觉状态；白键不显示音名文字（黑键本无文字），保留 title 悬停提示。
 - StaffDisplay.vue：用 vexflow 渲染；单音题显示对应单谱表（treble/bass），当前待弹音高亮；多音和弦题若音跨两侧（既有 midi>=60 又有 midi<60）渲染大谱表（treble+bass 两行 Stave，Brace 连接，midi>=60 进 treble、<60 进 bass，各音含临时升降记号），全部同侧则单谱表。
 - 练习流程：设置→开始→逐题作答（即时反馈，错题显示正确答案）→提交 complete→显示本次汇总（正确数/总数/准确率/用时）。提交答案后立即播放该题音频（Web Audio 合成音）。自动切题规则：五线谱提交正确→播放后约 1.2s 自动切下一题（最后一题自动完成）；音阶全对→音阶播放完成后自动切下一题；任何模式答错一律不自动切题，保留「下一题」手动按钮；功能谱始终手动「下一题」（不自动切题）。
 - api.js 封装 §6 全部端点（fetch + credentials）；未登录跳转登录页。
 - 页头：未登录仅显示「管理员」按钮（直达管理员密码登录）；普通用户登录后显示「首页/修改密码/退出登录」，不显示「管理员」；管理员登录后显示「退出登录」（管理员可在 AdminView 内修改密码）。
-- 登录页：「没有账号？去注册」改为仅「注册」；移除「管理员登录」按钮。登录/注册/管理员登录表单均 @submit.prevent（密码框回车触发登录，不得刷新页面）。
+- 登录页：本地登录表单 + 「注册」按钮；若 GET /api/auth/sso-status 返回 enabled=true，表单下方显示「门户登录」按钮（点击跳转 portalUrl，新窗口打开）。登录/注册/管理员登录表单均 @submit.prevent（密码框回车触发登录，不得刷新页面）。
 - 修改密码：用户=页头「修改密码」弹窗（原密码/新密码/确认）→ POST /api/auth/password；管理员=AdminView 已登录工具栏「修改密码」弹窗 → POST /api/admin/password。成功后提示并清空表单。
 - 五线谱练习 setup：难度单选（基础/入门/进阶）只显示三个难度名称，不显示具体说明文字。
 - 功能谱练习 setup：题目数量 + 和弦品质复选（9 种中文名 checkbox，默认全选、至少选 1，开始练习时把所选 suffix 传入 settings.qualities）。

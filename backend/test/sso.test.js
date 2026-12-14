@@ -16,7 +16,7 @@ const SECRET = 'practice-sso-secret';
 const PORTAL_SECRET = SECRET;
 
 const { app } = await import('../src/index.js');
-const { db } = await import('../src/db.js');
+const { db, metaSet } = await import('../src/db.js');
 const auth = await import('../src/auth.js');
 
 const redeemed = new Set();
@@ -424,3 +424,135 @@ test('/internal/provision：用户名已被教师账号占用 → 409', async ()
   assert.equal(res.status, 409);
   assert.equal((await res.json()).detail, '用户名已被教师账号占用');
 });
+
+
+async function adminCookie() {
+  const res = await fetch(base + '/api/admin/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ password: 'admin123' }),
+  });
+  assert.equal(res.status, 200);
+  for (const raw of res.headers.getSetCookie()) {
+    if (raw.startsWith('mp_admin=')) return raw.split(';')[0];
+  }
+  throw new Error('未拿到 mp_admin cookie');
+}
+
+function deleteSsoMeta() {
+  for (const k of ['sso_secret', 'sso_portal_internal_url', 'sso_portal_public_url', 'sso_enabled']) {
+    db.prepare('DELETE FROM meta WHERE key = ?').run(k);
+  }
+}
+
+test('SSO 配置 meta 优先于环境变量，sso_enabled=0 强制关闭', async () => {
+  const { resolveSsoConfig } = await import('../src/sso.js');
+  const env = resolveSsoConfig();
+  assert.equal(env.enabled, true);
+  assert.equal(env.secret, SECRET);
+  const envInternal = env.internal;
+  metaSet('sso_secret', 'meta-secret-9');
+  metaSet('sso_portal_internal_url', 'http://127.0.0.1:1');
+  metaSet('sso_portal_public_url', 'https://meta.example.com');
+  let cfg = resolveSsoConfig();
+  assert.equal(cfg.secret, 'meta-secret-9');
+  assert.equal(cfg.internal, 'http://127.0.0.1:1');
+  assert.equal(cfg.publicUrl, 'https://meta.example.com');
+
+  const uid = db.prepare('SELECT id FROM users WHERE username = ?').get(STUDENT.username).id;
+  const t = ticketFor(uid);
+  const res = await fetch(base + '/sso?ticket=' + encodeURIComponent(t.ticket), { redirect: 'manual' });
+  assert.equal(res.status, 401, 'meta 密钥生效后，env 密钥签发的票据应验签失败');
+
+  const statusRes = await fetch(base + '/api/auth/sso-status');
+  let statusBody = await statusRes.json();
+  assert.equal(statusBody.enabled, true);
+  assert.equal(statusBody.portalUrl, 'https://meta.example.com');
+
+  metaSet('sso_enabled', '0');
+  cfg = resolveSsoConfig();
+  assert.equal(cfg.enabled, false);
+  const disabledStatus = await (await fetch(base + '/api/auth/sso-status')).json();
+  assert.equal(disabledStatus.enabled, false);
+  assert.equal(disabledStatus.portalUrl, 'https://meta.example.com');
+
+  deleteSsoMeta();
+  cfg = resolveSsoConfig();
+  assert.equal(cfg.secret, SECRET);
+  assert.equal(cfg.internal, envInternal);
+  assert.equal(cfg.enabled, true);
+});
+
+test('GET/PUT /api/admin/settings/sso：校验、写 meta、密钥不回显与保持/清除', async () => {
+  const ck = await adminCookie();
+  const headers = { 'content-type': 'application/json', cookie: ck };
+
+  const get1 = await fetch(base + '/api/admin/settings/sso', { headers });
+  assert.equal(get1.status, 200);
+  const get1Body = await get1.json();
+  assert.equal(get1Body.enabled, true);
+  assert.equal(get1Body.hasSecret, true);
+  assert.equal(typeof get1Body.portalInternalUrl, 'string');
+  assert.equal(get1Body.portalPublicUrl, 'https://portal.example.com');
+  assert.equal(get1Body.secret, undefined, '密钥值不得回显');
+
+  const badUrl = await fetch(base + '/api/admin/settings/sso', {
+    method: 'PUT', headers,
+    body: JSON.stringify({ enabled: true, portalInternalUrl: 'ftp://x', portalPublicUrl: '' }),
+  });
+  assert.equal(badUrl.status, 400);
+  assert.deepEqual(await badUrl.json(), { error: { code: 'BAD_SETTINGS', message: '门户内网地址必须是 http(s) 地址或留空' } });
+
+  const shortSecret = await fetch(base + '/api/admin/settings/sso', {
+    method: 'PUT', headers,
+    body: JSON.stringify({ enabled: true, portalInternalUrl: 'http://127.0.0.1:1', portalPublicUrl: '', secret: 'short' }),
+  });
+  assert.equal(shortSecret.status, 400);
+  assert.deepEqual(await shortSecret.json(), { error: { code: 'BAD_SETTINGS', message: '密钥至少 8 位' } });
+
+  const clear = await fetch(base + '/api/admin/settings/sso', {
+    method: 'PUT', headers,
+    body: JSON.stringify({ enabled: false, portalInternalUrl: 'http://127.0.0.1:9999', portalPublicUrl: 'https://new.example.com', secret: '' }),
+  });
+  assert.equal(clear.status, 200);
+  const clearBody = await clear.json();
+  assert.equal(clearBody.ok, true);
+  assert.equal(clearBody.enabled, false);
+  assert.equal(clearBody.hasSecret, false);
+  assert.equal(clearBody.portalInternalUrl, 'http://127.0.0.1:9999');
+  assert.equal(clearBody.portalPublicUrl, 'https://new.example.com');
+
+  const omitSecret = await fetch(base + '/api/admin/settings/sso', {
+    method: 'PUT', headers,
+    body: JSON.stringify({ enabled: true, portalInternalUrl: 'http://127.0.0.1:9999', portalPublicUrl: 'https://new.example.com' }),
+  });
+  assert.equal(omitSecret.status, 200);
+  const omitBody = await omitSecret.json();
+  assert.equal(omitBody.hasSecret, false, '省略 secret 表示保持，已清空则仍为空');
+
+  const setSecret = await fetch(base + '/api/admin/settings/sso', {
+    method: 'PUT', headers,
+    body: JSON.stringify({ enabled: true, portalInternalUrl: 'http://127.0.0.1:9999', portalPublicUrl: 'https://new.example.com', secret: 'fresh-secret-1' }),
+  });
+  assert.equal(setSecret.status, 200);
+  const setBody = await setSecret.json();
+  assert.equal(setBody.enabled, true);
+  assert.equal(setBody.hasSecret, true);
+
+  const keep = await fetch(base + '/api/admin/settings/sso', {
+    method: 'PUT', headers,
+    body: JSON.stringify({ enabled: false, portalInternalUrl: 'http://127.0.0.1:9999', portalPublicUrl: '' }),
+  });
+  assert.equal(keep.status, 200);
+  const keepBody = await keep.json();
+  assert.equal(keepBody.enabled, false);
+  assert.equal(keepBody.hasSecret, true, '省略 secret 表示保持');
+
+  deleteSsoMeta();
+  const get2 = await fetch(base + '/api/admin/settings/sso', { headers });
+  const get2Body = await get2.json();
+  assert.equal(get2Body.enabled, true);
+  assert.equal(get2Body.hasSecret, true);
+  assert.equal(get2Body.portalPublicUrl, 'https://portal.example.com');
+});
+

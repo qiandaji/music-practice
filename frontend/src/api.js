@@ -47,6 +47,7 @@ export const api = {
   me: () => request('/api/auth/me'),
   changePassword: (oldPassword, newPassword) =>
     request('/api/auth/password', { method: 'POST', body: { oldPassword, newPassword } }),
+  getSsoStatus: () => request('/api/auth/sso-status'),
 
   adminLogin: (password) => request('/api/admin/login', { method: 'POST', body: { password } }),
   adminLogout: () => request('/api/admin/logout', { method: 'POST' }),
@@ -65,6 +66,9 @@ export const api = {
   adminClearUserExercises: (id) => request('/api/admin/users/' + id + '/exercises', { method: 'DELETE' }),
   adminClearAllStats: () => request('/api/admin/stats', { method: 'DELETE' }),
   adminDeleteBankQuestion: (id) => request('/api/admin/bank-questions/' + id, { method: 'DELETE' }),
+  adminGetSsoSettings: () => request('/api/admin/settings/sso'),
+  adminSaveSsoSettings: (settings) =>
+    request('/api/admin/settings/sso', { method: 'PUT', body: settings }),
 
   teacherGetCodes: () => request('/api/teacher/invite-codes'),
   teacherCreateCode: (maxUses, expiresAt) =>

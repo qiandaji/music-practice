@@ -13,19 +13,37 @@
           <el-button type="primary" :loading="loading" @click="submit">登录</el-button>
           <el-button text type="primary" @click="go('register')">注册</el-button>
         </div>
+        <template v-if="portalUrl">
+          <el-divider><span class="hint">或</span></el-divider>
+          <el-button class="portal-btn" type="success" @click="portalLogin">门户登录</el-button>
+        </template>
       </el-form>
     </el-card>
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { api } from '../api.js'
 import { state, go } from '../store.js'
 
 const username = ref('')
 const password = ref('')
 const loading = ref(false)
+const portalUrl = ref('')
+
+onMounted(async () => {
+  try {
+    const s = await api.getSsoStatus()
+    if (s && s.enabled) portalUrl.value = s.portalUrl
+  } catch (e) {
+    /* 忽略，保持隐藏门户登录按钮 */
+  }
+})
+
+function portalLogin() {
+  if (portalUrl.value) window.open(portalUrl.value, '_blank', 'noopener')
+}
 
 async function submit() {
   if (!username.value.trim() || !password.value) {
@@ -50,4 +68,5 @@ async function submit() {
 .auth-page { display: flex; justify-content: center; padding-top: 60px; }
 .auth-card { width: 420px; }
 .auth-actions { display: flex; justify-content: space-between; align-items: center; }
+.portal-btn { width: 100%; }
 </style>
