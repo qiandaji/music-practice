@@ -1,5 +1,8 @@
 import express from 'express';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { db, metaGet } from './db.js';
 import * as auth from './auth.js';
 
@@ -384,5 +387,129 @@ sso.post('/internal/provision', requirePortalSecret, (req, res) => {
       return res.status(409).json({ detail: '用户名已被教师账号占用' });
     }
     res.json({ ok: true, local_user_id: String(row.id), created: false, account: row.username });
+  }
+});
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function dosDateTime(date) {
+  const year = Math.max(date.getUTCFullYear(), 1980);
+  const time = ((date.getUTCHours() & 0x1f) << 11) | ((date.getUTCMinutes() & 0x3f) << 5) | ((Math.floor(date.getUTCSeconds() / 2)) & 0x1f);
+  const day = (((year - 1980) & 0x7f) << 9) | (((date.getUTCMonth() + 1) & 0xf) << 5) | (date.getUTCDate() & 0x1f);
+  return { time, day };
+}
+
+function buildZip(entries, now) {
+  const { time, day } = dosDateTime(now);
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name, 'utf8');
+    const data = entry.data;
+    const crc = crc32(data);
+    const local = Buffer.alloc(30 + name.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(time, 10);
+    local.writeUInt16LE(day, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    local.writeUInt16LE(0, 28);
+    name.copy(local, 30);
+    locals.push(local, data);
+
+    const central = Buffer.alloc(46 + name.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(time, 12);
+    central.writeUInt16LE(day, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    name.copy(central, 46);
+    centrals.push(central);
+
+    offset += local.length + data.length;
+  }
+  const centralOffset = offset;
+  const centralSize = centrals.reduce((sum, buf) => sum + buf.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralSize, 12);
+  eocd.writeUInt32LE(centralOffset, 16);
+  eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...locals, ...centrals, eocd]);
+}
+
+sso.get('/internal/backup', requirePortalSecret, (req, res) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'practice-backup-'));
+  try {
+    const snapshotPath = path.join(tmpDir, 'music-practice.db');
+    db.exec(`VACUUM INTO '${snapshotPath.replace(/'/g, "''")}'`);
+    const dbBuffer = fs.readFileSync(snapshotPath);
+    const now = new Date();
+    const manifest = Buffer.from(
+      JSON.stringify({
+        format: 'gudong-system-backup/1',
+        system: 'practice',
+        created_at: now.toISOString(),
+        db: 'music-practice.db',
+      }),
+      'utf8'
+    );
+    const zip = buildZip(
+      [
+        { name: 'music-practice.db', data: dbBuffer },
+        { name: 'manifest.json', data: manifest },
+      ],
+      now
+    );
+    const stamp = now.toISOString().replace(/[-:]/g, '').slice(0, 15);
+    const filename = 'practice-backup-' + stamp.slice(0, 8) + '-' + stamp.slice(9, 15) + '.zip';
+    res.set('Content-Type', 'application/zip');
+    res.set('Content-Disposition', 'attachment; filename="' + filename + '"');
+    res.set('Cache-Control', 'no-store');
+    res.send(zip);
+  } catch {
+    res.status(500).json({ detail: '备份生成失败' });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
